@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.StatFs
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
@@ -20,27 +21,37 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.OutputStream
+import java.security.KeyPair
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import javax.crypto.spec.SecretKeySpec
 
 /*
  * Moves files between Krane devices.
- * Outgoing: streamed in 64 KiB chunks straight from the content resolver.
- * Incoming: written to Downloads/Krane (MediaStore on Android 10+).
- * No cloud storage is involved; bytes only pass through the relay.
+ *
+ * Friend transfers try a direct WebRTC link first (see DirectTransferManager)
+ * and only fall back to the relay when no direct path can be established.
+ * Relayed friend transfers are end-to-end encrypted with an ephemeral
+ * ECDH P-256 key and AES-256-GCM chunks; the relay never sees plaintext.
+ * The relay fallback is limited to 2 GB per file — larger files need a
+ * direct link. Incoming files are written to Downloads/Krane (MediaStore on
+ * Android 10+) after checking free space.
  */
 class FileTransferManager(private val context: Context) {
 
     enum class State { RUNNING, COMPLETED, FAILED, CANCELED }
+    enum class Channel { DIRECT, RELAY, RELAY_ENCRYPTED }
 
     data class Update(
+        val rowId: String,
         val id: String,
         val name: String,
         val incoming: Boolean,
         val bytes: Long,
         val total: Long,
         val state: State,
+        val channel: Channel = Channel.RELAY,
         val error: String? = null
     )
 
@@ -50,8 +61,18 @@ class FileTransferManager(private val context: Context) {
     private val main = Handler(Looper.getMainLooper())
     private val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val direct = DirectTransferManager(context, this)
+    private var relay: RelayClient? = null
 
-    private class Outgoing(val uri: Uri, val name: String, val total: Long)
+    private class Outgoing(
+        val uri: Uri,
+        val name: String,
+        val total: Long,
+        val encrypted: Boolean
+    ) {
+        var keyPair: KeyPair? = null
+        var key: SecretKeySpec? = null
+    }
 
     private class Incoming(
         val name: String,
@@ -63,6 +84,9 @@ class FileTransferManager(private val context: Context) {
     ) {
         var bytes = 0L
         var lastUpdate = 0L
+        var key: SecretKeySpec? = null
+        var publicKey: String? = null
+        var channel: Channel = Channel.RELAY
     }
 
     private val outgoing = ConcurrentHashMap<String, Outgoing>()
@@ -71,25 +95,28 @@ class FileTransferManager(private val context: Context) {
     private val canceled = ConcurrentHashMap.newKeySet<String>()
 
     fun attach(relay: RelayClient) {
-        relay.onFileOffered = { id, name, size -> scope.launch { acceptOffer(relay, id, name, size) } }
-        relay.onFileAccepted = { id -> pendingAccepts[id]?.complete(true) }
+        this.relay = relay
+        relay.onFileOffered = { id, name, size, pub -> scope.launch { acceptOffer(id, name, size, pub) } }
+        relay.onFileAccepted = { id, pub -> scope.launch { handleAccept(id, pub) } }
         relay.onFileChunk = { id, payload -> scope.launch { writeChunk(id, payload) } }
         relay.onFileCompleted = { id, _ -> scope.launch { finishIncoming(id) } }
         relay.onFileCanceled = { id, reason -> scope.launch { abort(id, reason) } }
+        direct.attach(relay)
     }
 
-    fun sendFiles(relay: RelayClient, uris: List<Uri>, to: String? = null) {
+    fun sendFiles(relay: RelayClient, uris: List<Uri>, to: String? = null, peerPlatform: String? = null) {
         if (!relay.isConnected) {
             postStatus(if (to.isNullOrEmpty()) "Connect your PC first." else "Connect first to send files.")
             return
         }
 
         scope.launch {
-            for (uri in uris) sendOne(relay, uri, to)
+            for (uri in uris) sendOne(relay, uri, to, peerPlatform)
         }
     }
 
     fun abortAll(reason: String) {
+        direct.abortAll(reason)
         scope.launch {
             for (id in incoming.keys.toList()) {
                 abort(id, reason)
@@ -102,6 +129,7 @@ class FileTransferManager(private val context: Context) {
     }
 
     fun shutdown() {
+        direct.shutdown()
         for (transfer in incoming.values) {
             runCatching { transfer.stream.close() }
             deleteDestination(transfer)
@@ -116,7 +144,7 @@ class FileTransferManager(private val context: Context) {
 
     // OUTGOING
 
-    private suspend fun sendOne(relay: RelayClient, uri: Uri, to: String?) {
+    private suspend fun sendOne(relay: RelayClient, uri: Uri, to: String?, peerPlatform: String?) {
         val meta = queryMeta(uri)
         if (meta == null) {
             postStatus("Could not read one of the chosen files.")
@@ -125,21 +153,99 @@ class FileTransferManager(private val context: Context) {
 
         val (name, rawTotal) = meta
         val total = rawTotal.coerceAtLeast(0)
-        val id = UUID.randomUUID().toString().replace("-", "").substring(0, 16)
+        val rowId = newId()
+        val directCapable = !to.isNullOrEmpty() && peerPlatform == "android"
+
+        if (directCapable) {
+            val directId = newId()
+            emit(Update(rowId, directId, name, false, 0, total, State.RUNNING, Channel.DIRECT))
+            postStatus("Trying a direct link to your friend...")
+
+            val result = direct.send(relay, to!!, directId, uri, name, total) { sent ->
+                emit(Update(rowId, directId, name, false, sent, total, State.RUNNING, Channel.DIRECT))
+            }
+
+            when (result) {
+                DirectResult.COMPLETED -> {
+                    emit(Update(rowId, directId, name, false, total, total, State.COMPLETED, Channel.DIRECT))
+                    postStatus("Sent $name directly — no relay used.")
+                    return
+                }
+
+                DirectResult.FAILED -> {
+                    emit(
+                        Update(
+                            rowId, directId, name, false, 0, total, State.FAILED, Channel.DIRECT,
+                            "The direct link dropped."
+                        )
+                    )
+                    postStatus("The direct link dropped while sending $name.")
+                    return
+                }
+
+                DirectResult.NO_CONNECTION -> {
+                    if (total > RELAY_FILE_LIMIT) {
+                        emit(
+                            Update(
+                                rowId, directId, name, false, 0, total, State.FAILED, Channel.DIRECT,
+                                "No direct link — over 2 GB."
+                            )
+                        )
+                        postStatus(
+                            "Couldn't open a direct link. $name is over 2 GB, so it can't go through " +
+                                "the relay — try the same Wi-Fi or another network."
+                        )
+                        return
+                    }
+                    postStatus("No direct link — sending $name through the relay (encrypted).")
+                }
+            }
+        }
+
+        if (!relay.isConnected) {
+            val relayId = newId()
+            emit(Update(rowId, relayId, name, false, 0, total, State.FAILED, Channel.RELAY, "Not connected."))
+            postStatus("Connection lost before sending $name.")
+            return
+        }
+
+        sendViaRelay(relay, rowId, newId(), uri, name, total, to, peerPlatform)
+    }
+
+    private suspend fun sendViaRelay(
+        relay: RelayClient,
+        rowId: String,
+        id: String,
+        uri: Uri,
+        name: String,
+        total: Long,
+        to: String?,
+        peerPlatform: String?
+    ) {
+        val encrypt = !to.isNullOrEmpty() && peerPlatform == "android"
+        val channel = if (encrypt) Channel.RELAY_ENCRYPTED else Channel.RELAY
+        val transfer = Outgoing(uri, name, total, encrypt)
+        if (encrypt) transfer.keyPair = TransferCrypto.newKeyPair()
 
         pendingAccepts[id] = CompletableDeferred()
-        outgoing[id] = Outgoing(uri, name, total)
+        outgoing[id] = transfer
 
-        emit(Update(id, name, false, 0, total, State.RUNNING))
+        emit(Update(rowId, id, name, false, 0, total, State.RUNNING, channel))
 
         var sent = 0L
 
         try {
-            relay.sendFileOffer(id, name, total, to)
+            val pub = transfer.keyPair?.let { TransferCrypto.encodePublicKey(it) }
+            relay.sendFileOffer(id, name, total, to, pub)
 
             val accepted = withTimeoutOrNull(15_000) { pendingAccepts[id]?.await() } ?: false
             if (!accepted) {
-                emit(Update(id, name, false, 0, total, State.FAILED, "The other device did not accept."))
+                emit(
+                    Update(
+                        rowId, id, name, false, 0, total, State.FAILED, channel,
+                        "The other device did not accept."
+                    )
+                )
                 postStatus("$name: the other device did not accept.")
                 return
             }
@@ -160,20 +266,26 @@ class FileTransferManager(private val context: Context) {
 
                     while (relay.queuedBytes() > MAX_QUEUED_BYTES) delay(10)
 
-                    relay.sendFileChunk(id, buffer, read)
+                    val key = transfer.key
+                    if (key != null) {
+                        val sealed = TransferCrypto.encrypt(key, id, buffer, read)
+                        relay.sendFileChunk(id, sealed, sealed.size)
+                    } else {
+                        relay.sendFileChunk(id, buffer, read)
+                    }
                     sent += read
 
                     val now = System.currentTimeMillis()
                     if (now - last >= PROGRESS_INTERVAL_MS || sent == total) {
                         last = now
-                        emit(Update(id, name, false, sent, total, State.RUNNING))
+                        emit(Update(rowId, id, name, false, sent, total, State.RUNNING, channel))
                     }
                 }
             }
 
             relay.sendFileComplete(id, sent)
-            emit(Update(id, name, false, sent, total, State.COMPLETED))
-            postStatus("Sent $name.")
+            emit(Update(rowId, id, name, false, sent, total, State.COMPLETED, channel))
+            postStatus(if (encrypt) "Sent $name through the relay (encrypted)." else "Sent $name.")
         } catch (e: Exception) {
             val wasCanceled = id in canceled
             if (!wasCanceled) {
@@ -181,8 +293,9 @@ class FileTransferManager(private val context: Context) {
             }
             emit(
                 Update(
-                    id, name, false, sent, total,
+                    rowId, id, name, false, sent, total,
                     if (wasCanceled) State.CANCELED else State.FAILED,
+                    channel,
                     if (wasCanceled) null else e.message ?: "Transfer failed."
                 )
             )
@@ -196,43 +309,128 @@ class FileTransferManager(private val context: Context) {
 
     // INCOMING
 
-    private fun acceptOffer(relay: RelayClient, id: String, rawName: String, size: Long) {
+    private fun acceptOffer(id: String, rawName: String, size: Long, e2ePub: String?) {
         if (incoming.containsKey(id)) return
 
         val name = sanitize(rawName)
         val total = size.coerceAtLeast(0)
+        val encrypted = !e2ePub.isNullOrEmpty()
 
         try {
+            checkSpace(total)
             val transfer = openDestination(name, total)
+            if (encrypted) {
+                val pair = TransferCrypto.newKeyPair()
+                transfer.key = TransferCrypto.deriveKey(pair.private, TransferCrypto.decodePublicKey(e2ePub!!), id)
+                transfer.publicKey = TransferCrypto.encodePublicKey(pair)
+            }
+            transfer.channel = if (encrypted) Channel.RELAY_ENCRYPTED else Channel.RELAY
             incoming[id] = transfer
-            emit(Update(id, name, true, 0, total, State.RUNNING))
-            postStatus("Receiving $name...")
-            relay.acceptFile(id)
+
+            emit(Update(id, id, name, true, 0, total, State.RUNNING, transfer.channel))
+            postStatus(if (encrypted) "Receiving $name (encrypted relay)..." else "Receiving $name...")
+            relay?.acceptFile(id, transfer.publicKey)
         } catch (e: Exception) {
-            emit(Update(id, name, true, 0, total, State.FAILED, e.message ?: "Cannot save file."))
-            postStatus("Cannot save $name.")
-            runCatching { relay.cancelFile(id, "Cannot save file") }
+            emit(
+                Update(
+                    id, id, name, true, 0, total, State.FAILED,
+                    if (encrypted) Channel.RELAY_ENCRYPTED else Channel.RELAY,
+                    e.message ?: "Cannot save file."
+                )
+            )
+            postStatus("Cannot save $name: ${e.message ?: "not enough space"}.")
+            runCatching { relay?.cancelFile(id, "Cannot save file") }
         }
+    }
+
+    private fun handleAccept(id: String, pub: String?) {
+        val transfer = outgoing[id]
+        if (transfer != null && transfer.encrypted) {
+            try {
+                val pair = transfer.keyPair ?: throw IllegalStateException("Missing key pair.")
+                val peer = pub ?: throw IllegalStateException("Missing peer key.")
+                transfer.key = TransferCrypto.deriveKey(pair.private, TransferCrypto.decodePublicKey(peer), id)
+            } catch (e: Exception) {
+                canceled.add(id)
+                pendingAccepts.remove(id)?.complete(false)
+                postStatus("Could not set up encryption with the other device.")
+                return
+            }
+        }
+        pendingAccepts[id]?.complete(true)
+    }
+
+    fun beginDirectIncoming(id: String, rawName: String, size: Long): Boolean {
+        if (incoming.containsKey(id)) return false
+
+        val name = sanitize(rawName)
+        val total = size.coerceAtLeast(0)
+
+        return try {
+            checkSpace(total)
+            val transfer = openDestination(name, total)
+            transfer.channel = Channel.DIRECT
+            incoming[id] = transfer
+
+            emit(Update(id, id, name, true, 0, total, State.RUNNING, Channel.DIRECT))
+            postStatus("Receiving $name over a direct link...")
+            true
+        } catch (e: Exception) {
+            emit(
+                Update(
+                    id, id, name, true, 0, total, State.FAILED, Channel.DIRECT,
+                    e.message ?: "Cannot save file."
+                )
+            )
+            postStatus("Cannot save $name: ${e.message ?: "not enough space"}.")
+            false
+        }
+    }
+
+    fun writeDirectChunk(id: String, payload: ByteArray) {
+        scope.launch { writeChunk(id, payload) }
+    }
+
+    fun finishDirectIncoming(id: String) {
+        scope.launch { finishIncoming(id) }
+    }
+
+    fun failDirectIncoming(id: String, reason: String) {
+        scope.launch { abort(id, reason) }
     }
 
     private fun writeChunk(id: String, payload: ByteArray) {
         val transfer = incoming[id] ?: return
 
         try {
-            transfer.stream.write(payload)
-            transfer.bytes += payload.size
+            val data = transfer.key?.let { TransferCrypto.decrypt(it, id, payload) } ?: payload
+            transfer.stream.write(data)
+            transfer.bytes += data.size
 
             val now = System.currentTimeMillis()
             if (now - transfer.lastUpdate >= PROGRESS_INTERVAL_MS) {
                 transfer.lastUpdate = now
-                emit(Update(id, transfer.name, true, transfer.bytes, transfer.total, State.RUNNING))
+                emit(
+                    Update(
+                        id, id, transfer.name, true, transfer.bytes, transfer.total,
+                        State.RUNNING, transfer.channel
+                    )
+                )
             }
         } catch (e: Exception) {
             incoming.remove(id)
             runCatching { transfer.stream.close() }
             deleteDestination(transfer)
-            emit(Update(id, transfer.name, true, transfer.bytes, transfer.total, State.FAILED, e.message))
+            emit(
+                Update(
+                    id, id, transfer.name, true, transfer.bytes, transfer.total,
+                    State.FAILED, transfer.channel, e.message ?: "Write failed."
+                )
+            )
             postStatus("Receiving ${transfer.name} failed.")
+            if (transfer.channel != Channel.DIRECT) {
+                runCatching { relay?.cancelFile(id, "Receiver failed") }
+            }
         }
     }
 
@@ -252,11 +450,21 @@ class FileTransferManager(private val context: Context) {
                 transfer.partFile.renameTo(transfer.file)
             }
 
-            emit(Update(id, transfer.name, true, transfer.bytes, transfer.total, State.COMPLETED))
+            emit(
+                Update(
+                    id, id, transfer.name, true, transfer.bytes, transfer.total,
+                    State.COMPLETED, transfer.channel
+                )
+            )
             postStatus("Received ${transfer.name} — saved to Downloads/Krane.")
         } catch (e: Exception) {
             deleteDestination(transfer)
-            emit(Update(id, transfer.name, true, transfer.bytes, transfer.total, State.FAILED, e.message))
+            emit(
+                Update(
+                    id, id, transfer.name, true, transfer.bytes, transfer.total,
+                    State.FAILED, transfer.channel, e.message
+                )
+            )
             postStatus("Receiving ${transfer.name} failed.")
         }
     }
@@ -270,7 +478,12 @@ class FileTransferManager(private val context: Context) {
         runCatching { transfer.stream.close() }
         deleteDestination(transfer)
 
-        emit(Update(id, transfer.name, true, transfer.bytes, transfer.total, State.CANCELED, reason.ifBlank { null }))
+        emit(
+            Update(
+                id, id, transfer.name, true, transfer.bytes, transfer.total,
+                State.CANCELED, transfer.channel, reason.ifBlank { null }
+            )
+        )
         postStatus("Transfer of ${transfer.name} was canceled.")
     }
 
@@ -301,6 +514,17 @@ class FileTransferManager(private val context: Context) {
         val part = File(dir, file.name + ".krane-part")
 
         return Incoming(name, total, part.outputStream(), null, file, part)
+    }
+
+    private fun checkSpace(total: Long) {
+        if (total <= 0) return
+
+        val dir = context.getExternalFilesDir(null) ?: context.filesDir
+        @Suppress("DEPRECATION")
+        val stats = StatFs(dir.path)
+        if (stats.availableBytes < total + SPACE_MARGIN_BYTES) {
+            throw IllegalStateException("Not enough free space.")
+        }
     }
 
     private fun deleteDestination(transfer: Incoming) {
@@ -350,6 +574,8 @@ class FileTransferManager(private val context: Context) {
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
     }
 
+    private fun newId(): String = UUID.randomUUID().toString().replace("-", "").substring(0, 16)
+
     private fun emit(update: Update) {
         main.post { onUpdate?.invoke(update) }
     }
@@ -362,5 +588,7 @@ class FileTransferManager(private val context: Context) {
         const val CHUNK_SIZE = 64 * 1024
         const val MAX_QUEUED_BYTES = 4L * 1024 * 1024
         const val PROGRESS_INTERVAL_MS = 120L
+        const val RELAY_FILE_LIMIT = 2L * 1024 * 1024 * 1024
+        const val SPACE_MARGIN_BYTES = 64L * 1024 * 1024
     }
 }

@@ -14,7 +14,10 @@
  * Accounts are self-asserted: a 12-character user id (shown as XXXX-XXXX-XXXX)
  * plus a device-generated secret. Links between accounts are stored in
  * server/data/accounts.json (override with KRANE_DATA) so friendships survive
- * restarts. Real authentication and end-to-end encryption come later.
+ * restarts. The relay also forwards WebRTC signaling (rtc-offer/answer/ice)
+ * between linked friends so phones can connect directly and never send file
+ * bytes through the relay. When a direct link fails, phones may fall back to
+ * the relay for files up to 2 GB with end-to-end encrypted chunks.
  */
 
 const http = require("http");
@@ -31,6 +34,9 @@ const MAX_ROOM_SIZE = 8;
 const MAX_TEXT_LENGTH = 1024 * 1024; // 1 MB of clipboard text
 const MAX_CHUNK_BYTES = 512 * 1024; // clients send 64 KiB chunks
 const MAX_FILE_BYTES = 16 * 1024 * 1024 * 1024; // 16 GiB advertised cap
+const MAX_DIRECT_FILE_BYTES = 1024 * 1024 * 1024 * 1024; // direct WebRTC transfers: 1 TiB sanity cap
+const MAX_SDP_LENGTH = 64 * 1024;
+const MAX_ICE_LENGTH = 4096;
 const MAX_NAME_LENGTH = 32;
 const ROOM_PATTERN = /^[A-Z0-9-]{3,24}$/;
 const ID_PATTERN = /^[A-Za-z0-9]{16}$/;
@@ -47,8 +53,8 @@ const userSockets = new Map();
 const directTransfers = new Map();
 
 // ACCOUNTS
-// { id, name, secretHash, friends: [userId], requests: [userId], createdAt }
-/** @type {Record<string, { id: string, name: string, secretHash: string, friends: string[], requests: string[], createdAt: number }>} */
+// { id, name, secretHash, platform, friends: [userId], requests: [userId], createdAt }
+/** @type {Record<string, { id: string, name: string, secretHash: string, platform?: string, friends: string[], requests: string[], createdAt: number }>} */
 const accounts = loadAccounts();
 
 function loadAccounts() {
@@ -139,7 +145,12 @@ function friendsSnapshot(account) {
     type: "friends",
     friends: account.friends
       .filter((id) => accounts[id])
-      .map((id) => ({ id, name: accounts[id].name, online: isOnline(id) })),
+      .map((id) => ({
+        id,
+        name: accounts[id].name,
+        online: isOnline(id),
+        platform: accounts[id].platform || "unknown",
+      })),
     incoming: account.requests
       .filter((id) => accounts[id])
       .map((id) => ({ id, name: accounts[id].name })),
@@ -240,6 +251,7 @@ wss.on("connection", (ws, req) => {
         id: rawUser,
         name: rawName || device || "Krane user",
         secretHash,
+        platform: role,
         friends: [],
         requests: [],
         createdAt: Date.now(),
@@ -248,8 +260,9 @@ wss.on("connection", (ws, req) => {
     } else if (account.secretHash !== secretHash) {
       ws.close(4003, "Account is linked to another device");
       return;
-    } else if (rawName && rawName !== account.name) {
-      account.name = rawName;
+    } else if ((rawName && rawName !== account.name) || account.platform !== role) {
+      if (rawName) account.name = rawName;
+      account.platform = role;
       saveAccounts();
     }
   }
@@ -520,6 +533,68 @@ wss.on("connection", (ws, req) => {
         saveAccounts();
         pushFriends(me.id);
         if (other) pushFriends(other.id);
+        return;
+      }
+
+      // WebRTC signaling between linked friends. The relay only forwards a
+      // handful of JSON messages; file bytes travel over the direct link.
+      case "rtc-offer": {
+        const target = resolveFriend(ws, message.to);
+        if (!target) return;
+        if (typeof message.id !== "string" || !ID_PATTERN.test(message.id)) {
+          return send(ws, { type: "error", message: "Invalid transfer id." });
+        }
+        if (typeof message.sdp !== "string" || !message.sdp || message.sdp.length > MAX_SDP_LENGTH) {
+          return send(ws, { type: "error", message: "Invalid session description." });
+        }
+        if (typeof message.name !== "string" || !message.name || message.name.length > 255) {
+          return send(ws, { type: "error", message: "Invalid file name." });
+        }
+        if (
+          typeof message.size !== "number" ||
+          !Number.isFinite(message.size) ||
+          message.size < 0 ||
+          message.size > MAX_DIRECT_FILE_BYTES
+        ) {
+          return send(ws, { type: "error", message: "Invalid file size." });
+        }
+
+        const targetSocket = [...socketsOfUser(target.id)].at(-1);
+        if (!targetSocket) {
+          return send(ws, { type: "error", message: `${target.name} is offline.` });
+        }
+
+        send(targetSocket, { ...message, from: ws.meta.user });
+        return;
+      }
+
+      case "rtc-answer": {
+        const target = resolveFriend(ws, message.to);
+        if (!target) return;
+        if (typeof message.id !== "string" || !ID_PATTERN.test(message.id)) {
+          return send(ws, { type: "error", message: "Invalid transfer id." });
+        }
+        if (typeof message.sdp !== "string" || !message.sdp || message.sdp.length > MAX_SDP_LENGTH) {
+          return send(ws, { type: "error", message: "Invalid session description." });
+        }
+        if (!isOnline(target.id)) {
+          return send(ws, { type: "error", message: `${target.name} is offline.` });
+        }
+
+        sendToUser(target.id, { ...message, from: ws.meta.user });
+        return;
+      }
+
+      case "rtc-ice": {
+        const target = resolveFriend(ws, message.to);
+        if (!target) return;
+        if (typeof message.id !== "string" || !ID_PATTERN.test(message.id)) return;
+        if (typeof message.candidate !== "string" || message.candidate.length > MAX_ICE_LENGTH) return;
+        if (typeof message.sdpMid !== "string" || message.sdpMid.length > 64) return;
+        if (!Number.isInteger(message.sdpMLineIndex) || message.sdpMLineIndex < 0 || message.sdpMLineIndex > 64) return;
+        if (!isOnline(target.id)) return;
+
+        sendToUser(target.id, { ...message, from: ws.meta.user });
         return;
       }
 

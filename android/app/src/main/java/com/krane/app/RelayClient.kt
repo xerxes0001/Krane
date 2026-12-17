@@ -22,7 +22,12 @@ import java.net.URLEncoder
  * transfer id, followed by the payload (see docs/PROTOCOL.md).
  */
 
-data class FriendInfo(val id: String, val name: String, val online: Boolean)
+data class FriendInfo(
+    val id: String,
+    val name: String,
+    val online: Boolean,
+    val platform: String = ""
+)
 
 data class FriendsSnapshot(
     val friends: List<FriendInfo> = emptyList(),
@@ -47,11 +52,15 @@ class RelayClient {
     var onFriendRequest: ((String, String) -> Unit)? = null
     var onFriendRequested: ((String, String) -> Unit)? = null
 
-    var onFileOffered: ((String, String, Long) -> Unit)? = null
-    var onFileAccepted: ((String) -> Unit)? = null
+    var onFileOffered: ((String, String, Long, String?) -> Unit)? = null
+    var onFileAccepted: ((String, String?) -> Unit)? = null
     var onFileCompleted: ((String, Long) -> Unit)? = null
     var onFileCanceled: ((String, String) -> Unit)? = null
     var onFileChunk: ((String, ByteArray) -> Unit)? = null
+
+    var onRtcOffer: ((String, String, String, Long, String) -> Unit)? = null
+    var onRtcAnswer: ((String, String) -> Unit)? = null
+    var onRtcIce: ((String, String, String, Int) -> Unit)? = null
 
     fun connect(
         serverUrl: String,
@@ -133,15 +142,46 @@ class RelayClient {
                         val id = json.optString("id")
                         val name = json.optString("name")
                         val size = json.optLong("size", -1)
+                        val pub = json.optString("pub").takeIf { it.isNotEmpty() }
                         if (id.isNotEmpty()) {
-                            main.post { onFileOffered?.invoke(id, name, size) }
+                            main.post { onFileOffered?.invoke(id, name, size, pub) }
                         }
                     }
 
                     "file-accept" -> {
                         val id = json.optString("id")
+                        val pub = json.optString("pub").takeIf { it.isNotEmpty() }
                         if (id.isNotEmpty()) {
-                            main.post { onFileAccepted?.invoke(id) }
+                            main.post { onFileAccepted?.invoke(id, pub) }
+                        }
+                    }
+
+                    "rtc-offer" -> {
+                        val id = json.optString("id")
+                        val from = json.optString("from")
+                        val name = json.optString("name")
+                        val size = json.optLong("size", -1)
+                        val sdp = json.optString("sdp")
+                        if (id.isNotEmpty() && sdp.isNotEmpty()) {
+                            main.post { onRtcOffer?.invoke(id, from, name, size, sdp) }
+                        }
+                    }
+
+                    "rtc-answer" -> {
+                        val id = json.optString("id")
+                        val sdp = json.optString("sdp")
+                        if (id.isNotEmpty() && sdp.isNotEmpty()) {
+                            main.post { onRtcAnswer?.invoke(id, sdp) }
+                        }
+                    }
+
+                    "rtc-ice" -> {
+                        val id = json.optString("id")
+                        val candidate = json.optString("candidate")
+                        val sdpMid = json.optString("sdpMid")
+                        val lineIndex = json.optInt("sdpMLineIndex", 0)
+                        if (id.isNotEmpty() && candidate.isNotEmpty()) {
+                            main.post { onRtcIce?.invoke(id, candidate, sdpMid, lineIndex) }
                         }
                     }
 
@@ -196,10 +236,39 @@ class RelayClient {
         sendJson(json)
     }
 
-    fun sendFileOffer(id: String, name: String, size: Long, to: String? = null) {
+    fun sendFileOffer(id: String, name: String, size: Long, to: String? = null, e2ePub: String? = null) {
         val json = JSONObject().put("type", "file-offer").put("id", id).put("name", name).put("size", size)
         if (!to.isNullOrEmpty()) json.put("to", to)
+        if (!e2ePub.isNullOrEmpty()) json.put("e2e", "p256").put("pub", e2ePub)
         sendJson(json)
+    }
+
+    fun sendRtcOffer(id: String, to: String, name: String, size: Long, sdp: String) {
+        sendJson(
+            JSONObject()
+                .put("type", "rtc-offer")
+                .put("id", id)
+                .put("to", to)
+                .put("name", name)
+                .put("size", size)
+                .put("sdp", sdp)
+        )
+    }
+
+    fun sendRtcAnswer(id: String, to: String, sdp: String) {
+        sendJson(JSONObject().put("type", "rtc-answer").put("id", id).put("to", to).put("sdp", sdp))
+    }
+
+    fun sendRtcIce(id: String, to: String, candidate: String, sdpMid: String, sdpMLineIndex: Int) {
+        sendJson(
+            JSONObject()
+                .put("type", "rtc-ice")
+                .put("id", id)
+                .put("to", to)
+                .put("candidate", candidate)
+                .put("sdpMid", sdpMid)
+                .put("sdpMLineIndex", sdpMLineIndex)
+        )
     }
 
     fun sendFriendRequest(code: String) {
@@ -218,8 +287,10 @@ class RelayClient {
         sendJson(JSONObject().put("type", "friend-remove").put("id", userId))
     }
 
-    fun acceptFile(id: String) {
-        sendJson(JSONObject().put("type", "file-accept").put("id", id))
+    fun acceptFile(id: String, e2ePub: String? = null) {
+        val json = JSONObject().put("type", "file-accept").put("id", id)
+        if (!e2ePub.isNullOrEmpty()) json.put("e2e", "p256").put("pub", e2ePub)
+        sendJson(json)
     }
 
     fun sendFileComplete(id: String, size: Long) {
@@ -263,7 +334,8 @@ class RelayClient {
                     FriendInfo(
                         id = id,
                         name = item.optString("name").ifEmpty { id },
-                        online = item.optBoolean("online", false)
+                        online = item.optBoolean("online", false),
+                        platform = item.optString("platform")
                     )
                 )
             }

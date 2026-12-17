@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -45,3 +45,13 @@ jobs:
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish the APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view v0.3 >/dev/null 2>&1 || \
+            gh release create v0.3 \
+              --title "Krane 0.3 (early build)" \
+              --notes "Debug APK for Android 8.0+. Direct phone-to-phone WebRTC transfers with encrypted relay fallback. Built from ${{ github.sha }}."
+          gh release upload v0.3 android/app/build/outputs/apk/debug/app-debug.apk --clobber

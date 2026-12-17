@@ -12,7 +12,7 @@ ws://<host>:<port>/ws?room=<CODE>&device=<NAME>&role=desktop|android[&user=<ID>&
 | --- | --- | --- |
 | `room` | unless `user` is given | Pair code. Trimmed, uppercased, `/^[A-Z0-9-]{3,24}$/`. |
 | `device` | no | Human name shown in room presence, max 64 chars. Default `"Unknown device"`. |
-| `role` | no | `desktop` or `android` (anything else becomes `android`). |
+| `role` | no | `desktop` or `android` (anything else becomes `android`). Recorded as the account's `platform` on connect. |
 | `user` | no | 12-character Krane account id (`/^[A-Z0-9]{12}$/`). Shared with friends as `XXXX-XXXX-XXXX`. |
 | `secret` | with `user` | Device-generated account secret, min 16 chars. First connection registers the account; later connections must match. |
 | `name` | no | Account display name (max 32 chars). Updates the stored name for an existing account. |
@@ -48,8 +48,10 @@ HTTP `GET /` or `GET /health` returns `200` with a plain-text status line.
 
 Accounts are self-asserted and stored in `server/data/accounts.json`
 (override with the `KRANE_DATA` env var): display name, SHA-256 of the secret,
-linked friend ids and pending incoming request ids. Friendships survive relay
-restarts; online status is live.
+platform, linked friend ids and pending incoming request ids. Friendships
+survive relay restarts; online status is live. `platform` is refreshed from
+the `role` query parameter on every connection (`"unknown"` for accounts that
+never reconnected since 0.3).
 
 ### account (server → client, on connect with `user`)
 
@@ -68,12 +70,13 @@ requests (including friends going online/offline):
 ```json
 {
   "type": "friends",
-  "friends": [ { "id": "BOB234567890", "name": "Bob", "online": true } ],
+  "friends": [ { "id": "BOB234567890", "name": "Bob", "online": true, "platform": "android" } ],
   "incoming": [ { "id": "EVE234567890", "name": "Eve" } ]
 }
 ```
 
-`friends` = linked accounts; `incoming` = pending requests *to* this account.
+`friends` = linked accounts (`platform` is `desktop`, `android` or `unknown`);
+`incoming` = pending requests *to* this account.
 
 ### friend-request (client → server)
 
@@ -158,6 +161,71 @@ offer with `"from": "Alice"`. From then on:
 
 Room transfers (without `to`) are unchanged: broadcast to the rest of the room.
 
+## Direct WebRTC transfers (Android → Android, 0.3)
+
+Friend transfers between two Android phones first try a direct WebRTC data
+channel. The relay only forwards signaling; no file bytes pass through it.
+Offer, answer and ICE messages all require an account, a linked friend in
+`to`, and are forwarded with `"from": "<sender account id>"`.
+
+### rtc-offer (sender → server → friend)
+
+```json
+{
+  "type": "rtc-offer",
+  "id": "a1b2c3d4e5f60718",
+  "to": "BOB234567890",
+  "name": "holiday.mp4",
+  "size": 40000000000,
+  "sdp": "v=0\r\no=- ..."
+}
+```
+
+Validation: `id` is 16 alphanumerics, `name` 1–255 chars, `size` a finite
+number `0 <= size <= 1 TiB` (sanity cap), `sdp` non-empty and ≤ 64 KiB. The
+offer is delivered to the friend's newest socket. Offline friend:
+`error` `"Bob is offline."`.
+
+### rtc-answer (receiver → server → sender)
+
+```json
+{ "type": "rtc-answer", "id": "a1b2c3d4e5f60718", "to": "ALICE2345678", "sdp": "v=0\r\n..." }
+```
+
+### rtc-ice (both directions)
+
+```json
+{
+  "type": "rtc-ice",
+  "id": "a1b2c3d4e5f60718",
+  "to": "ALICE2345678",
+  "candidate": "candidate:1 1 udp 2122260223 192.168.1.2 5555 typ host",
+  "sdpMid": "0",
+  "sdpMLineIndex": 0
+}
+```
+
+Validation: `candidate` ≤ 4 KiB, `sdpMid` ≤ 64 chars, `sdpMLineIndex` an
+integer 0–64. Invalid ICE messages are silently dropped.
+
+### Client policy (Android 0.3)
+
+- Attempt a direct link for friend transfers when the friend's `platform` is
+  `android`; give up after ~12 s if the data channel does not open.
+- On success, stream the file over the data channel (16 KiB messages,
+  backpressure at 4 MiB buffered, end marker `{"type":"done"}` as a text
+  message). WebRTC DTLS provides transport encryption.
+- On failure, fall back to the relay for files up to **2 GiB**. Larger files
+  fail with a user-visible error instead of using the relay.
+- Relay fallback adds `"e2e": "p256"` and `"pub": "<base64 X.509 SPKI>"`
+  (ephemeral P-256 public key) to `file-offer`; the receiver answers
+  `file-accept` with its own `e2e`/`pub`. Chunks become
+  `IV (12 bytes) || AES-256-GCM ciphertext+tag`, key = HKDF-SHA256(ECDH
+  secret, transfer id), AAD = transfer id. `file-complete.size` remains the
+  plaintext size.
+- There is **no TURN server**: symmetric NAT / restrictive carrier networks
+  will fail the direct link and use the fallback.
+
 ## Messages
 
 ### clipboard (room)
@@ -216,6 +284,11 @@ Transfer ids are exactly **16 ASCII alphanumerics** (`[A-Za-z0-9]{16}`).
 - `name`: 1–255 chars. Receivers strip any path components and sanitize
   before saving.
 - `size`: bytes, `0 <= size <= 16 GiB` (17179869184). `0` means unknown size.
+- Optional E2E fields for friend transfers (see the WebRTC section):
+  `"e2e": "p256"` and `"pub": "<base64 X.509 SPKI>"`. The receiver echoes its
+  own key in `file-accept`; encrypted chunks are
+  `IV (12 bytes) || AES-256-GCM ciphertext+tag` with the transfer id as AAD.
+  `size` and `file-complete.size` stay plaintext sizes.
 
 The receiver auto-accepts by replying:
 
@@ -262,5 +335,6 @@ One WebSocket **binary frame** per chunk:
 
 - Chunk resume / retry (re-send from a byte offset) — Phase 4 follow-up
 - Real account authentication (Google sign-in / device tokens) (Phase 3)
-- End-to-end encryption of clipboard and file payloads (Phase 3)
+- End-to-end encryption of clipboard payloads (file fallback is already E2E)
+- TURN support for direct links on restrictive mobile networks
 - `ack` / delivery receipts and offline queue (Phase 2–3)

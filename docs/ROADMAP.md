@@ -30,27 +30,35 @@
 - [ ] Google sign-in on both platforms (as promised in the UI)
 - [ ] Device tokens; relay authenticates sockets instead of trusting room codes
 - [ ] TLS (`wss://`) with a hosted relay option + self-host docs
+- [x] End-to-end encryption of relay-fallback file chunks (ECDH P-256 +
+      AES-256-GCM, Android → Android)
 - [ ] End-to-end encryption of clipboard payloads (device key exchange)
 - [ ] Capability/JOIN_INTERNET review + privacy page
 
-## Phase 4 — Files and screenshots (in progress, 0.2)
+## Phase 4 — Files and screenshots (in progress, 0.3)
 
 - [x] Chunked file transfer over the same WebSocket (`file-offer`,
       `file-accept`, binary chunks, `file-complete`, `file-cancel`)
 - [x] Drag-and-drop on desktop
 - [x] Desktop + Android file pickers → transfer queue
 - [x] Progress UI (transfer rows on the Files page, both platforms)
+- [x] Direct phone-to-phone WebRTC data-channel transfers (Android → Android,
+      files of 40–50 GB+)
+- [x] Encrypted relay fallback for friend files ≤ 2 GB, with a clear error
+      above 2 GB and channel badges in the transfer list
 - [ ] Resume interrupted transfers (chunk offsets / range request)
+- [ ] TURN relay option for direct links on restrictive mobile networks
 - [ ] Screenshots page populated from phone screenshots
 - [ ] Transfer cards on Overview
 
-## Phase 5 — Friends (in progress, 0.2)
+## Phase 5 — Friends (in progress, 0.3)
 
 - [x] Friend request/accept/decline/remove flow (`friend-request` /
       `friend-accept` / `friend-decline` / `friend-remove`, linked by friend code)
 - [x] Relay account registry with persistent links (`server/data/accounts.json`)
 - [x] Send text/files to linked friends (direct clipboard + chunked file routing)
-- [x] Presence (online/offline) in the friends list
+- [x] Presence (online/offline) and platform in the friends list
+- [x] Direct WebRTC file transfers + encrypted relay fallback (≤ 2 GB)
 - [ ] Notification badges / sound for incoming friend messages and requests
 - [ ] Block/report and rate limiting
 - [ ] Real account auth (Phase 3 Google sign-in) instead of self-asserted ids

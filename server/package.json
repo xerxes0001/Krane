@@ -1,6 +1,6 @@
 {
   "name": "krane-relay",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Krane relay server: pairs devices, relays clipboard text and file chunks, and links friend accounts.",
   "main": "server.js",

@@ -175,14 +175,17 @@ private fun KraneApp() {
 
         transferManager.onUpdate = { update ->
             val row = TransferRow(
+                rowId = update.rowId,
                 id = update.id,
                 name = update.name,
                 incoming = update.incoming,
                 bytes = update.bytes,
                 total = update.total,
-                state = update.state
+                state = update.state,
+                channel = update.channel,
+                error = update.error
             )
-            val index = transfers.indexOfFirst { it.id == update.id }
+            val index = transfers.indexOfFirst { it.rowId == update.rowId }
             if (index >= 0) transfers[index] = row else transfers.add(row)
         }
         transferManager.onStatus = { status = it }
@@ -252,14 +255,16 @@ private fun KraneApp() {
                     connected = connected,
                     friends = friends.friends,
                     transfers = transfers,
-                    onSend = { uris, to -> transferManager.sendFiles(relay, uris, to) }
+                    onSend = { uris, to, platform -> transferManager.sendFiles(relay, uris, to, platform) }
                 )
                 else -> FriendsScreen(
                     relay = relay,
                     connected = connected,
                     account = account,
                     friends = friends,
-                    onSendFiles = { uris, to -> transferManager.sendFiles(relay, uris, to) },
+                    onSendFiles = { uris, friend ->
+                        transferManager.sendFiles(relay, uris, friend.id, friend.platform)
+                    },
                     onSendText = { friend ->
                         if (text.isBlank()) {
                             status = "Write the text in Clipboard first, then send it here."
@@ -352,7 +357,7 @@ private fun HomeScreen(
         Hairline()
 
         Spacer(Modifier.height(40.dp))
-        Text("Krane 0.2, early build", fontSize = 12.sp, color = K.Muted)
+        Text("Krane 0.3, early build", fontSize = 12.sp, color = K.Muted)
         Spacer(Modifier.height(24.dp))
     }
 
@@ -503,12 +508,15 @@ private fun ClipboardScreen(
 }
 
 private data class TransferRow(
+    val rowId: String,
     val id: String,
     val name: String,
     val incoming: Boolean,
     val bytes: Long,
     val total: Long,
-    val state: FileTransferManager.State
+    val state: FileTransferManager.State,
+    val channel: FileTransferManager.Channel,
+    val error: String?
 )
 
 @Composable
@@ -516,7 +524,7 @@ private fun FilesScreen(
     connected: Boolean,
     friends: List<FriendInfo>,
     transfers: List<TransferRow>,
-    onSend: (List<Uri>, String?) -> Unit
+    onSend: (List<Uri>, String?, String?) -> Unit
 ) {
     val context = LocalContext.current
     var picked by remember { mutableStateOf<List<Pair<Uri, String>>>(emptyList()) }
@@ -546,7 +554,8 @@ private fun FilesScreen(
             if (picked.isNotEmpty()) {
                 PrimaryButton(if (connected) "Send ${picked.size}" else "Not connected") {
                     if (connected) {
-                        onSend(picked.map { it.first }, targetId)
+                        val platform = friends.firstOrNull { it.id == targetId }?.platform
+                        onSend(picked.map { it.first }, targetId, platform)
                         picked = emptyList()
                     }
                 }
@@ -569,10 +578,17 @@ private fun FilesScreen(
                 Hairline()
             }
             Spacer(Modifier.height(14.dp))
-            val targetName = friends.firstOrNull { it.id == targetId }?.name ?: "your PC"
+            val target = friends.firstOrNull { it.id == targetId }
+            val targetName = target?.name ?: "your PC"
             Body(
-                if (connected) "Files stream straight to $targetName. Nothing is uploaded to a third party."
-                else "Connect your PC to send these files."
+                when {
+                    !connected -> "Connect your PC to send these files."
+                    target == null -> "Files stream to $targetName through the relay."
+                    target.platform == "android" ->
+                        "Krane tries a direct phone-to-phone link to $targetName first. " +
+                            "If that fails, files up to 2 GB go through the relay encrypted."
+                    else -> "Files stream to $targetName through the relay."
+                }
             )
         }
 
@@ -623,13 +639,21 @@ private fun FilesScreen(
     }
 }
 
+private fun channelLabel(channel: FileTransferManager.Channel): String = when (channel) {
+    FileTransferManager.Channel.DIRECT -> "direct"
+    FileTransferManager.Channel.RELAY_ENCRYPTED -> "relay · encrypted"
+    FileTransferManager.Channel.RELAY -> "relay"
+}
+
 private fun transferDetail(row: TransferRow): String = when (row.state) {
     FileTransferManager.State.RUNNING -> {
         val prefix = if (row.incoming) "Receiving" else "Sending"
-        if (row.total > 0) "$prefix ${row.bytes * 100 / row.total}%" else "$prefix ${formatBytes(row.bytes)}"
+        val progress = if (row.total > 0) "${row.bytes * 100 / row.total}%" else formatBytes(row.bytes)
+        "$prefix $progress · ${channelLabel(row.channel)}"
     }
-    FileTransferManager.State.COMPLETED -> if (row.incoming) "Received" else "Sent"
-    FileTransferManager.State.FAILED -> "Failed"
+    FileTransferManager.State.COMPLETED ->
+        "${if (row.incoming) "Received" else "Sent"} · ${channelLabel(row.channel)}"
+    FileTransferManager.State.FAILED -> "Failed" + (row.error?.let { " — $it" } ?: "")
     FileTransferManager.State.CANCELED -> "Canceled"
 }
 
@@ -651,7 +675,7 @@ private fun FriendsScreen(
     connected: Boolean,
     account: AccountStore,
     friends: FriendsSnapshot,
-    onSendFiles: (List<Uri>, String) -> Unit,
+    onSendFiles: (List<Uri>, FriendInfo) -> Unit,
     onSendText: (FriendInfo) -> Unit,
     onStatusChange: (String) -> Unit
 ) {
@@ -660,7 +684,7 @@ private fun FriendsScreen(
         context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     }
     var codeInput by remember { mutableStateOf("") }
-    var sendTarget by remember { mutableStateOf<String?>(null) }
+    var sendTarget by remember { mutableStateOf<FriendInfo?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         val target = sendTarget
         sendTarget = null
@@ -669,7 +693,7 @@ private fun FriendsScreen(
 
     Page {
         ScreenHeader("Friends", "Share instantly with people you trust.")
-        Body("Link a friend with their friend code. Once you're linked, anything either of you sends arrives on the other's devices straight away. You only ever receive from people you've linked.")
+        Body("Link a friend with their friend code. Once you're linked, anything either of you sends arrives on the other's devices straight away. Files try a direct phone-to-phone link first; only the fallback goes through the relay, encrypted.")
 
         Spacer(Modifier.height(22.dp))
         Column(
@@ -778,7 +802,7 @@ private fun FriendsScreen(
                             if (!connected) {
                                 onStatusChange("Connect your PC first to send files.")
                             } else {
-                                sendTarget = friend.id
+                                sendTarget = friend
                                 picker.launch("*/*")
                             }
                         }

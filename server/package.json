@@ -1,0 +1,17 @@
+{
+  "name": "krane-relay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Krane relay server: pairs devices in a room and relays clipboard text between them.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

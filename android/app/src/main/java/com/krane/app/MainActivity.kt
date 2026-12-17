@@ -1,0 +1,622 @@
+package com.krane.app
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/*
+ * Krane for Android.
+ * One colour scale (near-black to off-white), no accent colour, and the same
+ * greys as the Windows app so the two feel like one product.
+ * Everything except MainActivity is private to this file.
+ */
+
+private object K {
+    val Bg = Color(0xFF080808)
+    val Card = Color(0xFF141414)
+    val Hover = Color(0xFF1C1C1C)
+    val Line = Color(0xFF262626)
+    val White = Color(0xFFF2F2F2)
+    val Grey = Color(0xFF858585)
+    val Muted = Color(0xFF686868)
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = K.White,
+                    onPrimary = K.Bg,
+                    background = K.Bg,
+                    onBackground = K.White,
+                    surface = K.Bg,
+                    onSurface = K.White,
+                    outline = K.Line
+                )
+            ) {
+                KraneApp()
+            }
+        }
+    }
+}
+
+private data class Tab(val label: String, val icon: ImageVector)
+
+private val tabs = listOf(
+    Tab("Home", Icons.Filled.Home),
+    Tab("Clipboard", Icons.AutoMirrored.Filled.List),
+    Tab("Files", Icons.Filled.Share),
+    Tab("Friends", Icons.Filled.Person)
+)
+
+@Composable
+private fun KraneApp() {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+
+    val context = LocalContext.current
+    val clipboard = remember {
+        context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    }
+    val relay = remember { RelayClient() }
+
+    var connected by rememberSaveable { mutableStateOf(false) }
+    var room by rememberSaveable { mutableStateOf("") }
+    var serverUrl by rememberSaveable { mutableStateOf("ws://10.0.2.2:5210") }
+    var text by rememberSaveable { mutableStateOf("") }
+    var status by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        relay.onConnected = { connected = it }
+        relay.onStatus = { status = it }
+        relay.onClipboard = { incoming ->
+            text = incoming
+            clipboard.setPrimaryClip(ClipData.newPlainText("Krane", incoming))
+            status = "Received from PC — copied to this phone's clipboard."
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { relay.disconnect() }
+    }
+
+    Scaffold(
+        containerColor = K.Bg,
+        bottomBar = {
+            Column {
+                Hairline()
+                NavigationBar(containerColor = K.Bg, tonalElevation = 0.dp) {
+                    tabs.forEachIndexed { index, item ->
+                        NavigationBarItem(
+                            selected = tab == index,
+                            onClick = { tab = index },
+                            icon = { Icon(item.icon, contentDescription = null) },
+                            label = { Text(item.label, fontSize = 12.sp) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = K.White,
+                                selectedTextColor = K.White,
+                                indicatorColor = K.Hover,
+                                unselectedIconColor = K.Grey,
+                                unselectedTextColor = K.Grey
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    ) { padding ->
+        Box(Modifier.padding(padding).fillMaxSize()) {
+            when (tab) {
+                0 -> HomeScreen(
+                    openTab = { tab = it },
+                    connected = connected,
+                    room = room,
+                    serverUrl = serverUrl,
+                    onConnect = { server, code, device ->
+                        serverUrl = server
+                        room = code
+                        relay.connect(server, code, device)
+                    },
+                    onDisconnect = { relay.disconnect() }
+                )
+
+                1 -> ClipboardScreen(
+                    relay = relay,
+                    connected = connected,
+                    text = text,
+                    onTextChange = { text = it },
+                    status = status,
+                    onStatusChange = { status = it }
+                )
+
+                2 -> FilesScreen()
+                else -> FriendsScreen()
+            }
+        }
+    }
+}
+
+// ───────────── Screens ─────────────
+
+@Composable
+private fun HomeScreen(
+    openTab: (Int) -> Unit,
+    connected: Boolean,
+    room: String,
+    serverUrl: String,
+    onConnect: (server: String, code: String, device: String) -> Unit,
+    onDisconnect: () -> Unit
+) {
+    val context = LocalContext.current
+    fun soon(what: String) =
+        Toast.makeText(context, "$what is coming next.", Toast.LENGTH_SHORT).show()
+
+    var showConnect by remember { mutableStateOf(false) }
+    var serverField by remember { mutableStateOf(serverUrl) }
+    var codeField by remember { mutableStateOf("") }
+    var deviceField by remember { mutableStateOf(Build.MODEL) }
+
+    Page {
+        Row(
+            Modifier.fillMaxWidth().padding(top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Wordmark()
+            IconButton(onClick = { soon("Settings") }) {
+                Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = K.Grey)
+            }
+        }
+
+        Spacer(Modifier.height(36.dp))
+        Text(
+            "Your phone and PC, sharing one clipboard.",
+            style = TextStyle(fontSize = 30.sp, lineHeight = 37.sp, fontWeight = FontWeight.Normal, color = K.White)
+        )
+        Spacer(Modifier.height(12.dp))
+        Body("Copy on one device and paste on the other. Link a friend and it works with them too, wherever they are.")
+
+        Spacer(Modifier.height(28.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PrimaryButton(if (connected) "Connected" else "Connect your PC") { showConnect = true }
+            GhostButton("Add a friend") { openTab(3) }
+        }
+
+        Spacer(Modifier.height(44.dp))
+        SectionTitle("Devices")
+        Hairline()
+        ListRow("This phone", "Not signed in", action = "Sign in") { soon("Google sign-in") }
+        Hairline()
+        ListRow(
+            "Windows PC",
+            if (connected) "Connected — pair code $room" else "Not connected",
+            action = if (connected) "Disconnect" else "Connect"
+        ) {
+            if (connected) onDisconnect() else showConnect = true
+        }
+        Hairline()
+
+        Spacer(Modifier.height(36.dp))
+        SectionTitle("Friends")
+        Hairline()
+        ListRow("No one yet", "Link a friend to share text and large files.", action = "Add") { openTab(3) }
+        Hairline()
+
+        Spacer(Modifier.height(40.dp))
+        Text("Krane 0.1, early build", fontSize = 12.sp, color = K.Muted)
+        Spacer(Modifier.height(24.dp))
+    }
+
+    if (showConnect) {
+        AlertDialog(
+            onDismissRequest = { showConnect = false },
+            containerColor = K.Card,
+            title = { Text("Connect your PC", color = K.White) },
+            text = {
+                Column {
+                    Text(
+                        "Start the Krane relay on your PC, then enter the same server address and pair code shown in the desktop app.",
+                        fontSize = 14.sp, color = K.Grey
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    KraneField(serverField, { serverField = it }, "Server", "ws://192.168.1.10:5210")
+                    Spacer(Modifier.height(10.dp))
+                    KraneField(codeField, { codeField = it.uppercase() }, "Pair code", "ABC123")
+                    Spacer(Modifier.height(10.dp))
+                    KraneField(deviceField, { deviceField = it }, "This device", Build.MODEL)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = serverField.isNotBlank() && codeField.length >= 4,
+                    onClick = {
+                        showConnect = false
+                        onConnect(serverField.trim(), codeField.trim().uppercase(), deviceField.trim())
+                    }
+                ) { Text("Connect", color = K.White) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConnect = false }) { Text("Cancel", color = K.Grey) }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ClipboardScreen(
+    relay: RelayClient,
+    connected: Boolean,
+    text: String,
+    onTextChange: (String) -> Unit,
+    status: String,
+    onStatusChange: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val manager = remember {
+        context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    }
+
+    Page {
+        ScreenHeader("Clipboard", "Write or paste text, then copy it across.")
+
+        OutlinedTextField(
+            value = text,
+            onValueChange = onTextChange,
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 8,
+            maxLines = 14,
+            shape = RoundedCornerShape(12.dp),
+            textStyle = TextStyle(fontSize = 16.sp, lineHeight = 24.sp),
+            placeholder = { Text("Type or paste here.", color = K.Muted) },
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = K.White,
+                unfocusedTextColor = K.White,
+                focusedContainerColor = K.Card,
+                unfocusedContainerColor = K.Card,
+                focusedBorderColor = Color(0xFF5A5A5A),
+                unfocusedBorderColor = K.Line,
+                cursorColor = K.White
+            )
+        )
+
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            PrimaryButton("Copy") {
+                if (text.isBlank()) {
+                    onStatusChange("Nothing to copy.")
+                } else {
+                    manager.setPrimaryClip(ClipData.newPlainText("Krane", text))
+                    onStatusChange("Copied to this phone's clipboard.")
+                }
+            }
+            GhostButton("Paste") {
+                val pasted = manager.primaryClip?.takeIf { it.itemCount > 0 }
+                    ?.getItemAt(0)?.coerceToText(context)?.toString()
+                if (pasted.isNullOrEmpty()) {
+                    onStatusChange("The clipboard is empty.")
+                } else {
+                    onTextChange(pasted)
+                    onStatusChange("Loaded from the clipboard.")
+                }
+            }
+            TextButton(onClick = { onTextChange(""); onStatusChange("Cleared.") }) {
+                Text("Clear", color = K.Grey)
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        OutlinedButton(
+            onClick = {
+                if (text.isBlank()) {
+                    onStatusChange("Nothing to send.")
+                } else {
+                    relay.sendClipboard(text)
+                    onStatusChange("Sent to PC.")
+                }
+            },
+            enabled = connected,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("Send to PC", color = if (connected) K.White else K.Muted) }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            when {
+                status.isNotEmpty() -> status
+                connected -> "Connected. Anything you send arrives on your PC."
+                else -> "Connect your PC to send this across."
+            },
+            fontSize = 13.sp, color = K.Grey
+        )
+    }
+}
+
+@Composable
+private fun FilesScreen() {
+    val context = LocalContext.current
+    var picked by remember { mutableStateOf<List<String>>(emptyList()) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isNotEmpty()) picked = uris.map { displayName(context, it) }
+    }
+
+    Page {
+        ScreenHeader("Files", "Send photos, videos and big folders to your PC or a friend.")
+
+        PrimaryButton("Choose files") { picker.launch("*/*") }
+
+        Spacer(Modifier.height(32.dp))
+        SectionTitle(if (picked.isEmpty()) "Ready to send" else "Ready to send (${picked.size})")
+        Hairline()
+        if (picked.isEmpty()) {
+            Spacer(Modifier.height(14.dp))
+            Body("Nothing chosen yet.")
+        } else {
+            picked.forEach { name ->
+                Text(
+                    name,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                    fontSize = 15.sp, color = K.White, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                Hairline()
+            }
+            Spacer(Modifier.height(14.dp))
+            Body("Sending is coming next. These files haven't left your phone.")
+        }
+    }
+}
+
+@Composable
+private fun FriendsScreen() {
+    val context = LocalContext.current
+    var showDialog by remember { mutableStateOf(false) }
+    var email by remember { mutableStateOf("") }
+
+    Page {
+        ScreenHeader("Friends", "Share instantly with people you trust.")
+        Body("When you and a friend have linked accounts, anything either of you sends arrives on the other's devices straight away. You only receive from people you've linked.")
+        Spacer(Modifier.height(24.dp))
+        PrimaryButton("Add a friend") { showDialog = true }
+
+        Spacer(Modifier.height(40.dp))
+        SectionTitle("Linked friends")
+        Hairline()
+        Spacer(Modifier.height(14.dp))
+        Body("No one yet.")
+    }
+
+    if (showDialog) {
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            containerColor = K.Card,
+            title = { Text("Add a friend", color = K.White) },
+            text = {
+                Column {
+                    Text("Enter the Google account your friend uses for Krane.", fontSize = 14.sp, color = K.Grey)
+                    Spacer(Modifier.height(14.dp))
+                    KraneField(email, { email = it }, "Email", "name@gmail.com")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = email.contains("@"),
+                    onClick = {
+                        showDialog = false
+                        email = ""
+                        Toast.makeText(context, "Friend requests are coming next.", Toast.LENGTH_SHORT).show()
+                    }
+                ) { Text("Send request", color = K.White) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDialog = false }) { Text("Cancel", color = K.Grey) }
+            }
+        )
+    }
+}
+
+// ───────────── Building blocks ─────────────
+
+@Composable
+private fun Page(content: @Composable () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 16.dp)
+    ) { content() }
+}
+
+@Composable
+private fun ScreenHeader(title: String, subtitle: String) {
+    Spacer(Modifier.height(8.dp))
+    Text(title, style = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Normal, color = K.White))
+    Spacer(Modifier.height(6.dp))
+    Body(subtitle)
+    Spacer(Modifier.height(26.dp))
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = K.White, modifier = Modifier.padding(bottom = 12.dp))
+}
+
+@Composable
+private fun Body(text: String) {
+    Text(text, fontSize = 15.sp, lineHeight = 22.sp, color = K.Grey)
+}
+
+@Composable
+private fun Hairline() {
+    Box(Modifier.fillMaxWidth().height(1.dp).background(K.Line))
+}
+
+@Composable
+private fun ListRow(title: String, subtitle: String, action: String, onAction: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = K.White)
+            Spacer(Modifier.height(2.dp))
+            Text(subtitle, fontSize = 13.sp, color = K.Grey)
+        }
+        Spacer(Modifier.width(12.dp))
+        Text(
+            action,
+            fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = K.White,
+            modifier = Modifier
+                .clickable(onClick = onAction)
+                .padding(horizontal = 4.dp, vertical = 8.dp)
+        )
+    }
+}
+
+@Composable
+private fun PrimaryButton(label: String, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = K.White, contentColor = K.Bg),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp, vertical = 13.dp)
+    ) { Text(label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp) }
+}
+
+@Composable
+private fun GhostButton(label: String, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF333333)),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = K.White),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp, vertical = 13.dp)
+    ) { Text(label, fontSize = 14.sp) }
+}
+
+@Composable
+private fun KraneField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    placeholder: String
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(label, color = K.Muted) },
+        placeholder = { Text(placeholder, color = K.Muted) },
+        shape = RoundedCornerShape(10.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = K.White,
+            unfocusedTextColor = K.White,
+            focusedContainerColor = K.Card,
+            unfocusedContainerColor = K.Card,
+            focusedBorderColor = Color(0xFF5A5A5A),
+            unfocusedBorderColor = K.Line,
+            cursorColor = K.White
+        )
+    )
+}
+
+/** The brand mark: a small tower crane. */
+@Composable
+private fun Wordmark() {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        CraneMark(26.dp)
+        Spacer(Modifier.width(9.dp))
+        Text("Krane", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = K.White)
+    }
+}
+
+@Composable
+private fun CraneMark(size: Dp) {
+    Canvas(Modifier.size(size)) {
+        val u = this.size.minDimension / 24f
+        val w = 1.8f * u
+        fun p(x: Float, y: Float) = Offset(x * u, y * u)
+        drawLine(K.White, p(7f, 21f), p(7f, 3f), w, StrokeCap.Round)
+        drawLine(K.White, p(3f, 5f), p(20f, 5f), w, StrokeCap.Round)
+        drawLine(K.White, p(7f, 3f), p(17f, 5f), w, StrokeCap.Round)
+        drawLine(K.White, p(17f, 5f), p(17f, 12f), w, StrokeCap.Round)
+        drawLine(K.White, p(15.5f, 12f), p(18.5f, 12f), w, StrokeCap.Round)
+    }
+}
+
+private fun displayName(context: Context, uri: Uri): String =
+    context.contentResolver
+        .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        ?: "File"

@@ -1,0 +1,524 @@
+<Window x:Class="Krane.Desktop.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Krane"
+        Width="1120" Height="720"
+        MinWidth="920" MinHeight="600"
+        WindowStartupLocation="CenterScreen"
+        Background="#080808"
+        Foreground="#F2F2F2"
+        FontFamily="Segoe UI Variable Text, Segoe UI"
+        FontSize="14"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+
+    <Window.Resources>
+
+        <!-- Colour system: one scale of greys, no accent colour -->
+        <SolidColorBrush x:Key="BgBrush" Color="#080808"/>
+        <SolidColorBrush x:Key="SideBrush" Color="#0D0D0D"/>
+        <SolidColorBrush x:Key="CardBrush" Color="#141414"/>
+        <SolidColorBrush x:Key="HoverBrush" Color="#1C1C1C"/>
+        <SolidColorBrush x:Key="LineBrush" Color="#262626"/>
+        <SolidColorBrush x:Key="TextBrush" Color="#F2F2F2"/>
+        <SolidColorBrush x:Key="GreyBrush" Color="#858585"/>
+        <SolidColorBrush x:Key="MutedBrush" Color="#686868"/>
+
+        <!-- Text styles -->
+        <Style x:Key="Glyph" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="Secondary" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource GreyBrush}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="LineHeight" Value="21"/>
+        </Style>
+        <Style x:Key="SectionTitle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+
+        <!-- Buttons -->
+        <Style x:Key="PrimaryButton" TargetType="Button">
+            <Setter Property="Foreground" Value="{StaticResource BgBrush}"/>
+            <Setter Property="Background" Value="{StaticResource TextBrush}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="18,10"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#FFFFFF"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter Property="Opacity" Value="0.8"/>
+                </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Opacity" Value="0.35"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="GhostButton" TargetType="Button">
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="#333333"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="18,9"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{StaticResource HoverBrush}"/>
+                    <Setter Property="BorderBrush" Value="#4A4A4A"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter Property="Opacity" Value="0.8"/>
+                </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Opacity" Value="0.35"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="TextButton" TargetType="Button">
+            <Setter Property="Foreground" Value="{StaticResource GreyBrush}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Padding" Value="10,9"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                    <Setter Property="Background" Value="{StaticResource HoverBrush}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- Sidebar navigation: a RadioButton so the current page stays highlighted -->
+        <Style x:Key="NavItem" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{StaticResource GreyBrush}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Padding" Value="12,10"/>
+            <Setter Property="Margin" Value="0,1"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{StaticResource HoverBrush}"/>
+                    <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                </Trigger>
+                <Trigger Property="IsChecked" Value="True">
+                    <Setter Property="Background" Value="#1E1E1E"/>
+                    <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- Text box -->
+        <Style x:Key="EditorBox" TargetType="TextBox">
+            <Setter Property="Background" Value="{StaticResource CardBrush}"/>
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+            <Setter Property="CaretBrush" Value="{StaticResource TextBrush}"/>
+            <Setter Property="SelectionBrush" Value="#4A4A4A"/>
+            <Setter Property="BorderBrush" Value="{StaticResource LineBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="16,14"/>
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="10">
+                            <ScrollViewer x:Name="PART_ContentHost" Padding="{TemplateBinding Padding}"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsKeyboardFocused" Value="True">
+                    <Setter Property="BorderBrush" Value="#5A5A5A"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- Slim dark scrollbar -->
+        <Style x:Key="SlimThumb" TargetType="Thumb">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Border Background="#3A3A3A" CornerRadius="3" Margin="2,0"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="ScrollBar">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Width" Value="10"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Grid Background="Transparent">
+                            <Track x:Name="PART_Track" IsDirectionReversed="True">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/>
+                                </Track.DecreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Style="{StaticResource SlimThumb}"/>
+                                </Track.Thumb>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/>
+                                </Track.IncreaseRepeatButton>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="248"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- ───────────── Sidebar ───────────── -->
+        <Border Grid.Column="0" Background="{StaticResource SideBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,1,0">
+            <Grid Margin="14,24,14,14">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <!-- Brand: a small crane, drawn as a path -->
+                <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="12,0,0,30">
+                    <Path Stroke="#F2F2F2" StrokeThickness="1.8" StrokeStartLineCap="Round"
+                          StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                          Width="24" Height="24" Stretch="None"
+                          Data="M7,21 L7,3 M3,5 L20,5 M7,3 L17,5 M17,5 L17,12 M15.5,12 L18.5,12"/>
+                    <TextBlock Text="Krane" FontSize="20" FontWeight="SemiBold" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                </StackPanel>
+
+                <StackPanel Grid.Row="1">
+                    <RadioButton Style="{StaticResource NavItem}" GroupName="nav" Tag="Overview" IsChecked="True" Click="Navigation_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource Glyph}" Text="&#xE80F;"/>
+                            <TextBlock Text="Overview" Margin="14,0,0,0"/>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton Style="{StaticResource NavItem}" GroupName="nav" Tag="Clipboard" Click="Navigation_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource Glyph}" Text="&#xE77F;"/>
+                            <TextBlock Text="Clipboard" Margin="14,0,0,0"/>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton Style="{StaticResource NavItem}" GroupName="nav" Tag="Files" Click="Navigation_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource Glyph}" Text="&#xE8B7;"/>
+                            <TextBlock Text="Files" Margin="14,0,0,0"/>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton Style="{StaticResource NavItem}" GroupName="nav" Tag="Screenshots" Click="Navigation_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource Glyph}" Text="&#xE722;"/>
+                            <TextBlock Text="Screenshots" Margin="14,0,0,0"/>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton Style="{StaticResource NavItem}" GroupName="nav" Tag="Friends" Click="Navigation_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource Glyph}" Text="&#xE716;"/>
+                            <TextBlock Text="Friends" Margin="14,0,0,0"/>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton Style="{StaticResource NavItem}" GroupName="nav" Tag="My Devices" Click="Navigation_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource Glyph}" Text="&#xE8EA;"/>
+                            <TextBlock Text="My devices" Margin="14,0,0,0"/>
+                        </StackPanel>
+                    </RadioButton>
+                </StackPanel>
+
+                <StackPanel Grid.Row="2">
+                    <RadioButton Style="{StaticResource NavItem}" GroupName="nav" Tag="Settings" Click="Navigation_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource Glyph}" Text="&#xE713;"/>
+                            <TextBlock Text="Settings" Margin="14,0,0,0"/>
+                        </StackPanel>
+                    </RadioButton>
+
+                    <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,12,0,12"/>
+
+                    <Button Style="{StaticResource TextButton}" Click="SignIn_Click" Padding="12,8">
+                        <StackPanel Orientation="Horizontal">
+                            <Border Width="32" Height="32" CornerRadius="16" Background="#1E1E1E">
+                                <TextBlock Style="{StaticResource Glyph}" Text="&#xE77B;" FontSize="14"
+                                           Foreground="{StaticResource GreyBrush}" HorizontalAlignment="Center"/>
+                            </Border>
+                            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="Sign in with Google" FontSize="13" FontWeight="SemiBold"
+                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                <TextBlock Text="Not signed in" FontSize="12" Foreground="{StaticResource MutedBrush}"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- ───────────── Content ───────────── -->
+        <Grid Grid.Column="1" Margin="44,34,44,0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <!-- Page header -->
+            <Grid Grid.Row="0" Margin="0,0,0,28">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock x:Name="PageTitle" Text="Welcome to KRANE" FontSize="30" FontWeight="SemiLight"/>
+                    <TextBlock x:Name="PageSubtitle" Style="{StaticResource Secondary}" Margin="0,6,0,0"
+                               Text="Your phone and PC, sharing one clipboard."/>
+                </StackPanel>
+                <Border Grid.Column="1" VerticalAlignment="Top" CornerRadius="15" Padding="14,6"
+                        BorderBrush="{StaticResource LineBrush}" BorderThickness="1">
+                    <TextBlock x:Name="DeviceStatus" Text="●  Not connected" FontSize="12.5"
+                               Foreground="{StaticResource GreyBrush}"/>
+                </Border>
+            </Grid>
+
+            <!-- Pages: only one is visible at a time -->
+            <Grid Grid.Row="1">
+
+                <!-- Overview -->
+                <ScrollViewer x:Name="OverviewPage" VerticalScrollBarVisibility="Auto" Padding="0,0,14,24">
+                    <StackPanel>
+                        <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="1" CornerRadius="14" Padding="32">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center" MaxWidth="440" HorizontalAlignment="Left">
+                                    <TextBlock Text="Copy on your phone, paste on your PC." FontSize="22"
+                                               FontWeight="SemiBold" TextWrapping="Wrap" LineHeight="30"/>
+                                    <TextBlock Style="{StaticResource Secondary}" Margin="0,12,0,24"
+                                               Text="Pair your Android phone with this computer using your Google account. Text you copy on one shows up on the other."/>
+                                    <StackPanel Orientation="Horizontal">
+                                        <Button Style="{StaticResource PrimaryButton}" Content="Connect your phone" Click="ConnectDevice_Click"/>
+                                        <Button Style="{StaticResource GhostButton}" Content="Add a friend" Margin="10,0,0,0" Click="AddFriend_Click"/>
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <!-- Quiet line drawing of a monitor and a phone -->
+                                <Canvas Grid.Column="1" Width="230" Height="130" Margin="40,0,0,0" VerticalAlignment="Center">
+                                    <Border Canvas.Left="0" Canvas.Top="8" Width="142" Height="92" CornerRadius="8"
+                                            BorderBrush="#3A3A3A" BorderThickness="1.5"/>
+                                    <Rectangle Canvas.Left="52" Canvas.Top="104" Width="38" Height="1.5" Fill="#3A3A3A"/>
+                                    <Rectangle Canvas.Left="70" Canvas.Top="100" Width="1.5" Height="5" Fill="#3A3A3A"/>
+                                    <Border Canvas.Left="170" Canvas.Top="26" Width="52" Height="96" CornerRadius="10"
+                                            BorderBrush="#585858" BorderThickness="1.5" Background="#141414"/>
+                                    <Rectangle Canvas.Left="188" Canvas.Top="34" Width="16" Height="3" RadiusX="1.5" RadiusY="1.5" Fill="#3A3A3A"/>
+                                    <Line X1="150" Y1="54" X2="164" Y2="74" Stroke="#585858" StrokeThickness="1.5" StrokeDashArray="2,3"/>
+                                </Canvas>
+                            </Grid>
+                        </Border>
+
+                        <Grid Margin="0,22,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="22"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <Border Grid.Column="0" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="24,22">
+                                <StackPanel>
+                                    <TextBlock Text="Clipboard" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Style="{StaticResource Secondary}" Margin="0,6,0,14"
+                                               Text="Write something here or load what's on your PC clipboard, then send it across."/>
+                                    <Button Style="{StaticResource TextButton}" Tag="Clipboard" Click="Navigation_Click" Padding="0,6" Content="Open clipboard"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Grid.Column="2" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="24,22">
+                                <StackPanel>
+                                    <TextBlock Text="Friends" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Style="{StaticResource Secondary}" Margin="0,6,0,14"
+                                               Text="Link a friend's account to send them text and large files, wherever they are."/>
+                                    <Button Style="{StaticResource TextButton}" Tag="Friends" Click="Navigation_Click" Padding="0,6" Content="See friends"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- Clipboard -->
+                <Grid x:Name="ClipboardPage" Visibility="Collapsed" Margin="0,0,0,24">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Grid Grid.Row="0">
+                        <TextBox x:Name="ClipboardInput" Style="{StaticResource EditorBox}"
+                                 AcceptsReturn="True" TextWrapping="Wrap"
+                                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                 VerticalContentAlignment="Top"/>
+                        <TextBlock IsHitTestVisible="False" Margin="18,16" Foreground="{StaticResource MutedBrush}"
+                                   Text="Type or paste here, or load what's on your PC clipboard." FontSize="15">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Text, ElementName=ClipboardInput}" Value="">
+                                            <Setter Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Grid>
+                    <Grid Grid.Row="1" Margin="0,16,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Orientation="Horizontal">
+                            <Button Style="{StaticResource PrimaryButton}" Content="Copy to Windows" Click="CopyClipboard_Click"/>
+                            <Button Style="{StaticResource GhostButton}" Content="Load from Windows" Margin="10,0,0,0" Click="ReadClipboard_Click"/>
+                            <Button Style="{StaticResource TextButton}" Content="Clear" Margin="6,0,0,0" Padding="16,9" Click="ClearClipboard_Click"/>
+                        </StackPanel>
+                        <Button x:Name="SendToPhoneButton" Grid.Column="1" Style="{StaticResource GhostButton}"
+                                Content="Send to phone" IsEnabled="False" Click="SendToPhone_Click"/>
+                    </Grid>
+                </Grid>
+
+                <!-- Files -->
+                <Grid x:Name="FilesPage" Visibility="Collapsed" Margin="0,0,0,24" AllowDrop="True" Drop="Files_Drop" Background="Transparent">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Grid Grid.Row="0">
+                        <Rectangle RadiusX="14" RadiusY="14" Stroke="#333333" StrokeThickness="1.5" StrokeDashArray="4,4"/>
+                        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="380">
+                            <TextBlock Style="{StaticResource Glyph}" Text="&#xE896;" FontSize="30"
+                                       Foreground="{StaticResource GreyBrush}" HorizontalAlignment="Center"/>
+                            <TextBlock Text="Drop files here to send" FontSize="18" FontWeight="SemiBold"
+                                       HorizontalAlignment="Center" Margin="0,16,0,6"/>
+                            <TextBlock Style="{StaticResource Secondary}" TextAlignment="Center"
+                                       Text="Send photos, videos and big folders to your phone or to a friend."/>
+                            <Button Style="{StaticResource PrimaryButton}" Content="Choose files" Margin="0,22,0,0"
+                                    HorizontalAlignment="Center" Click="SendFile_Click"/>
+                        </StackPanel>
+                    </Grid>
+                    <StackPanel Grid.Row="1" Margin="0,22,0,0">
+                        <TextBlock Text="Recent transfers" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock Style="{StaticResource Secondary}" Margin="0,6,0,0" Text="Nothing sent or received yet."/>
+                    </StackPanel>
+                </Grid>
+
+                <!-- Screenshots -->
+                <StackPanel x:Name="ScreenshotsPage" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="360">
+                    <TextBlock Text="No screenshots yet" FontSize="18" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                    <TextBlock Style="{StaticResource Secondary}" TextAlignment="Center" Margin="0,8,0,0"
+                               Text="Screenshots you take on your phone will show up here once it's connected."/>
+                </StackPanel>
+
+                <!-- Friends -->
+                <StackPanel x:Name="FriendsPage" Visibility="Collapsed" MaxWidth="560" HorizontalAlignment="Left">
+                    <TextBlock Style="{StaticResource Secondary}"
+                               Text="When you and a friend have linked accounts, anything either of you sends arrives on the other's devices straight away. You only ever receive from people you've linked."/>
+                    <Button Style="{StaticResource PrimaryButton}" Content="Add a friend" Margin="0,22,0,0"
+                            HorizontalAlignment="Left" Click="AddFriend_Click"/>
+                    <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,32,0,18"/>
+                    <TextBlock Text="Linked friends" Style="{StaticResource SectionTitle}"/>
+                    <TextBlock Style="{StaticResource Secondary}" Margin="0,6,0,0" Text="No one yet."/>
+                </StackPanel>
+
+                <!-- My devices -->
+                <StackPanel x:Name="DevicesPage" Visibility="Collapsed" MaxWidth="560" HorizontalAlignment="Left">
+                    <TextBlock Text="This computer" Style="{StaticResource SectionTitle}"/>
+                    <TextBlock Style="{StaticResource Secondary}" Margin="0,6,0,0" Text="Ready to pair."/>
+                    <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,24,0,18"/>
+                    <TextBlock Text="Phones" Style="{StaticResource SectionTitle}"/>
+                    <TextBlock Style="{StaticResource Secondary}" Margin="0,6,0,0" Text="No phone connected."/>
+                    <Button Style="{StaticResource GhostButton}" Content="Connect a phone" Margin="0,18,0,0"
+                            HorizontalAlignment="Left" Click="ConnectDevice_Click"/>
+                </StackPanel>
+
+                <!-- Settings -->
+                <StackPanel x:Name="SettingsPage" Visibility="Collapsed" MaxWidth="560" HorizontalAlignment="Left">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock Text="Google account" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Style="{StaticResource Secondary}" Margin="0,4,0,0" Text="Not signed in."/>
+                        </StackPanel>
+                        <Button Grid.Column="1" Style="{StaticResource GhostButton}" Content="Sign in" Click="SignIn_Click"/>
+                    </Grid>
+                    <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,22,0,22"/>
+                    <StackPanel>
+                        <TextBlock Text="About" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock Style="{StaticResource Secondary}" Margin="0,4,0,0" Text="Krane for Windows, early build."/>
+                    </StackPanel>
+                </StackPanel>
+            </Grid>
+
+            <!-- Status line -->
+            <Border Grid.Row="2" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,12,0,14">
+                <TextBlock x:Name="StatusText" Text="KRANE is ready." FontSize="12.5" Foreground="{StaticResource GreyBrush}"/>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

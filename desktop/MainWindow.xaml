@@ -192,6 +192,22 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style x:Key="SlimProgress" TargetType="ProgressBar">
+            <Setter Property="Height" Value="4"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ProgressBar">
+                        <Border Background="{StaticResource HoverBrush}" CornerRadius="2" Height="4">
+                            <Grid x:Name="PART_Track">
+                                <Border x:Name="PART_Indicator" Background="{StaticResource TextBrush}"
+                                        CornerRadius="2" HorizontalAlignment="Left"/>
+                            </Grid>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style TargetType="ScrollBar">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Width" Value="10"/>
@@ -461,7 +477,28 @@
                     </Grid>
                     <StackPanel Grid.Row="1" Margin="0,22,0,0">
                         <TextBlock Text="Recent transfers" Style="{StaticResource SectionTitle}"/>
-                        <TextBlock Style="{StaticResource Secondary}" Margin="0,6,0,0" Text="Nothing sent or received yet."/>
+                        <TextBlock x:Name="TransfersEmptyHint" Style="{StaticResource Secondary}" Margin="0,6,0,0" Text="Nothing sent or received yet."/>
+                        <ScrollViewer MaxHeight="190" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <ItemsControl x:Name="TransfersList" Margin="0,2,0,0">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Margin="0,8,0,10">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding Name}" FontSize="13.5" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock Grid.Column="1" Text="{Binding Detail}" FontSize="12"
+                                                           Foreground="{StaticResource GreyBrush}" Margin="12,0,0,0"/>
+                                            </Grid>
+                                            <ProgressBar Value="{Binding Progress}" Maximum="100" Height="4" Margin="0,8,0,0"
+                                                         Style="{StaticResource SlimProgress}"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
                     </StackPanel>
                 </Grid>
 

@@ -8,18 +8,30 @@ using System.Threading.Tasks;
 namespace Krane.Desktop.Services
 {
     // WebSocket client for the Krane relay.
-    // Sends clipboard text to the paired room and raises events for
-    // incoming clipboard content, presence updates and connection changes.
+    // Sends clipboard text and file chunks to the paired room and raises
+    // events for incoming content, presence updates and connection changes.
+    //
+    // File chunks are binary frames whose first 16 bytes are the ASCII
+    // transfer id, followed by the payload (see docs/PROTOCOL.md).
 
     public sealed class RelayClient : IDisposable
     {
+        public const int FileChunkHeaderLength = 16;
+
         private ClientWebSocket? _socket;
         private CancellationTokenSource? _cts;
+        private readonly SemaphoreSlim _sendLock = new(1, 1);
         private volatile bool _intentionalClose;
 
         public event Action<bool>? ConnectionChanged;
         public event Action<string>? ClipboardReceived;
         public event Action<string>? SystemMessage;
+
+        public event Action<string, string, long>? FileOffered;
+        public event Action<string>? FileAccepted;
+        public event Action<string, long>? FileCompleted;
+        public event Action<string, string>? FileCanceled;
+        public event Action<string, byte[], int>? FileChunkReceived;
 
         public bool IsConnected => _socket?.State == WebSocketState.Open;
 
@@ -49,22 +61,78 @@ namespace Krane.Desktop.Services
 
         public async Task SendClipboardAsync(string text)
         {
+            await SendAsync(new { type = "clipboard", text });
+        }
+
+        public async Task SendFileOfferAsync(string id, string name, long size)
+        {
+            await SendAsync(new { type = "file-offer", id, name, size });
+        }
+
+        public async Task AcceptFileAsync(string id)
+        {
+            await SendAsync(new { type = "file-accept", id });
+        }
+
+        public async Task SendFileCompleteAsync(string id, long size)
+        {
+            await SendAsync(new { type = "file-complete", id, size });
+        }
+
+        public async Task CancelFileAsync(string id, string reason)
+        {
+            await SendAsync(new { type = "file-cancel", id, reason });
+        }
+
+        public async Task SendFileChunkAsync(string id, byte[] payload, int count)
+        {
             var socket = _socket;
             var cts = _cts;
 
             if (socket is not { State: WebSocketState.Open } || cts is null)
                 throw new InvalidOperationException("Not connected.");
 
-            byte[] bytes = Encoding.UTF8.GetBytes(
-                JsonSerializer.Serialize(new { type = "clipboard", text }));
+            var frame = new byte[FileChunkHeaderLength + count];
+            Encoding.ASCII.GetBytes(id.PadRight(FileChunkHeaderLength), 0, FileChunkHeaderLength, frame, 0);
+            Buffer.BlockCopy(payload, 0, frame, FileChunkHeaderLength, count);
 
-            await socket.SendAsync(bytes, WebSocketMessageType.Text, true, cts.Token);
+            await _sendLock.WaitAsync(cts.Token);
+            try
+            {
+                await socket.SendAsync(frame, WebSocketMessageType.Binary, true, cts.Token);
+            }
+            finally
+            {
+                _sendLock.Release();
+            }
+        }
+
+        private async Task SendAsync(object payload)
+        {
+            var socket = _socket;
+            var cts = _cts;
+
+            if (socket is not { State: WebSocketState.Open } || cts is null)
+                throw new InvalidOperationException("Not connected.");
+
+            byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload));
+
+            await _sendLock.WaitAsync(cts.Token);
+            try
+            {
+                await socket.SendAsync(bytes, WebSocketMessageType.Text, true, cts.Token);
+            }
+            finally
+            {
+                _sendLock.Release();
+            }
         }
 
         private async Task ReceiveLoopAsync(ClientWebSocket socket, CancellationToken token)
         {
             var buffer = new byte[16 * 1024];
-            var message = new StringBuilder();
+            var text = new StringBuilder();
+            var binary = new System.IO.MemoryStream();
 
             try
             {
@@ -75,13 +143,26 @@ namespace Krane.Desktop.Services
                     if (result.MessageType == WebSocketMessageType.Close)
                         break;
 
-                    message.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
+                    if (result.MessageType == WebSocketMessageType.Binary)
+                    {
+                        binary.Write(buffer, 0, result.Count);
 
-                    if (!result.EndOfMessage)
-                        continue;
+                        if (!result.EndOfMessage)
+                            continue;
 
-                    HandleMessage(message.ToString());
-                    message.Clear();
+                        HandleBinaryFrame(binary.GetBuffer(), (int)binary.Length);
+                        binary.SetLength(0);
+                    }
+                    else
+                    {
+                        text.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
+
+                        if (!result.EndOfMessage)
+                            continue;
+
+                        HandleMessage(text.ToString());
+                        text.Clear();
+                    }
                 }
             }
             catch (OperationCanceledException)
@@ -95,6 +176,18 @@ namespace Krane.Desktop.Services
 
             if (!_intentionalClose)
                 ConnectionChanged?.Invoke(false);
+        }
+
+        private void HandleBinaryFrame(byte[] data, int length)
+        {
+            if (length <= FileChunkHeaderLength)
+                return;
+
+            string id = Encoding.ASCII.GetString(data, 0, FileChunkHeaderLength);
+            var payload = new byte[length - FileChunkHeaderLength];
+            Buffer.BlockCopy(data, FileChunkHeaderLength, payload, 0, payload.Length);
+
+            FileChunkReceived?.Invoke(id, payload, payload.Length);
         }
 
         private void HandleMessage(string json)
@@ -125,11 +218,55 @@ namespace Krane.Desktop.Services
                             SystemMessage?.Invoke(note);
                         }
                         break;
+
+                    case "error":
+                        if (root.TryGetProperty("message", out var errorElement)
+                            && errorElement.GetString() is { } error)
+                        {
+                            SystemMessage?.Invoke(error);
+                        }
+                        break;
+
+                    case "file-offer":
+                        if (TryGetString(root, "id") is { } offerId
+                            && TryGetString(root, "name") is { } offerName
+                            && root.TryGetProperty("size", out var sizeElement)
+                            && sizeElement.TryGetInt64(out long offerSize))
+                        {
+                            FileOffered?.Invoke(offerId, offerName, offerSize);
+                        }
+                        break;
+
+                    case "file-accept":
+                        if (TryGetString(root, "id") is { } acceptId)
+                            FileAccepted?.Invoke(acceptId);
+                        break;
+
+                    case "file-complete":
+                        if (TryGetString(root, "id") is { } completeId
+                            && root.TryGetProperty("size", out var doneElement)
+                            && doneElement.TryGetInt64(out long doneSize))
+                        {
+                            FileCompleted?.Invoke(completeId, doneSize);
+                        }
+                        break;
+
+                    case "file-cancel":
+                        if (TryGetString(root, "id") is { } cancelId)
+                            FileCanceled?.Invoke(cancelId, TryGetString(root, "reason") ?? "");
+                        break;
                 }
             }
             catch (JsonException)
             {
             }
+        }
+
+        private static string? TryGetString(JsonElement root, string name)
+        {
+            return root.TryGetProperty(name, out var element) && element.ValueKind == JsonValueKind.String
+                ? element.GetString()
+                : null;
         }
 
         public async Task DisconnectAsync()

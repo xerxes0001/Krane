@@ -41,6 +41,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -57,6 +58,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -74,6 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 
 /*
  * Krane for Android.
@@ -132,6 +135,8 @@ private fun KraneApp() {
         context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     }
     val relay = remember { RelayClient() }
+    val transferManager = remember { FileTransferManager(context) }
+    val transfers = remember { mutableStateListOf<TransferRow>() }
 
     var connected by rememberSaveable { mutableStateOf(false) }
     var room by rememberSaveable { mutableStateOf("") }
@@ -140,17 +145,38 @@ private fun KraneApp() {
     var status by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
-        relay.onConnected = { connected = it }
+        relay.onConnected = {
+            connected = it
+            if (!it) transferManager.abortAll("Connection lost.")
+        }
         relay.onStatus = { status = it }
         relay.onClipboard = { incoming ->
             text = incoming
             clipboard.setPrimaryClip(ClipData.newPlainText("Krane", incoming))
             status = "Received from PC — copied to this phone's clipboard."
         }
+
+        transferManager.onUpdate = { update ->
+            val row = TransferRow(
+                id = update.id,
+                name = update.name,
+                incoming = update.incoming,
+                bytes = update.bytes,
+                total = update.total,
+                state = update.state
+            )
+            val index = transfers.indexOfFirst { it.id == update.id }
+            if (index >= 0) transfers[index] = row else transfers.add(row)
+        }
+        transferManager.onStatus = { status = it }
+        transferManager.attach(relay)
     }
 
     DisposableEffect(Unit) {
-        onDispose { relay.disconnect() }
+        onDispose {
+            relay.disconnect()
+            transferManager.shutdown()
+        }
     }
 
     Scaffold(
@@ -202,7 +228,11 @@ private fun KraneApp() {
                     onStatusChange = { status = it }
                 )
 
-                2 -> FilesScreen()
+                2 -> FilesScreen(
+                    connected = connected,
+                    transfers = transfers,
+                    onSend = { uris -> transferManager.sendFiles(relay, uris) }
+                )
                 else -> FriendsScreen()
             }
         }
@@ -403,18 +433,41 @@ private fun ClipboardScreen(
     }
 }
 
+private data class TransferRow(
+    val id: String,
+    val name: String,
+    val incoming: Boolean,
+    val bytes: Long,
+    val total: Long,
+    val state: FileTransferManager.State
+)
+
 @Composable
-private fun FilesScreen() {
+private fun FilesScreen(
+    connected: Boolean,
+    transfers: List<TransferRow>,
+    onSend: (List<Uri>) -> Unit
+) {
     val context = LocalContext.current
-    var picked by remember { mutableStateOf<List<String>>(emptyList()) }
+    var picked by remember { mutableStateOf<List<Pair<Uri, String>>>(emptyList()) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        if (uris.isNotEmpty()) picked = uris.map { displayName(context, it) }
+        if (uris.isNotEmpty()) picked = uris.map { it to displayName(context, it) }
     }
 
     Page {
         ScreenHeader("Files", "Send photos, videos and big folders to your PC or a friend.")
 
-        PrimaryButton("Choose files") { picker.launch("*/*") }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            PrimaryButton("Choose files") { picker.launch("*/*") }
+            if (picked.isNotEmpty()) {
+                PrimaryButton(if (connected) "Send ${picked.size}" else "Not connected") {
+                    if (connected) {
+                        onSend(picked.map { it.first })
+                        picked = emptyList()
+                    }
+                }
+            }
+        }
 
         Spacer(Modifier.height(32.dp))
         SectionTitle(if (picked.isEmpty()) "Ready to send" else "Ready to send (${picked.size})")
@@ -423,7 +476,7 @@ private fun FilesScreen() {
             Spacer(Modifier.height(14.dp))
             Body("Nothing chosen yet.")
         } else {
-            picked.forEach { name ->
+            picked.forEach { (_, name) ->
                 Text(
                     name,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
@@ -432,9 +485,79 @@ private fun FilesScreen() {
                 Hairline()
             }
             Spacer(Modifier.height(14.dp))
-            Body("Sending is coming next. These files haven't left your phone.")
+            Body(
+                if (connected) "Files stream straight to your PC. Nothing is uploaded to a third party."
+                else "Connect your PC to send these files."
+            )
+        }
+
+        Spacer(Modifier.height(36.dp))
+        SectionTitle("Transfers")
+        Hairline()
+        if (transfers.isEmpty()) {
+            Spacer(Modifier.height(14.dp))
+            Body("Nothing sent or received yet.")
+        } else {
+            transfers.forEach { row ->
+                Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            row.name,
+                            fontSize = 15.sp, color = K.White, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(transferDetail(row), fontSize = 12.sp, color = K.Grey)
+                    }
+                    if (row.state == FileTransferManager.State.RUNNING) {
+                        Spacer(Modifier.height(8.dp))
+                        if (row.total > 0) {
+                            LinearProgressIndicator(
+                                progress = { (row.bytes.toFloat() / row.total).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(3.dp),
+                                color = K.White,
+                                trackColor = K.Line
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(3.dp),
+                                color = K.White,
+                                trackColor = K.Line
+                            )
+                        }
+                    }
+                }
+                Hairline()
+            }
+            Spacer(Modifier.height(24.dp))
         }
     }
+}
+
+private fun transferDetail(row: TransferRow): String = when (row.state) {
+    FileTransferManager.State.RUNNING -> {
+        val prefix = if (row.incoming) "Receiving" else "Sending"
+        if (row.total > 0) "$prefix ${row.bytes * 100 / row.total}%" else "$prefix ${formatBytes(row.bytes)}"
+    }
+    FileTransferManager.State.COMPLETED -> if (row.incoming) "Received" else "Sent"
+    FileTransferManager.State.FAILED -> "Failed"
+    FileTransferManager.State.CANCELED -> "Canceled"
+}
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes < 1024) return "$bytes B"
+    val units = arrayOf("KB", "MB", "GB", "TB")
+    var value = bytes / 1024.0
+    var unit = 0
+    while (value >= 1024 && unit < units.lastIndex) {
+        value /= 1024
+        unit++
+    }
+    return String.format(Locale.US, "%.1f %s", value, units[unit])
 }
 
 @Composable

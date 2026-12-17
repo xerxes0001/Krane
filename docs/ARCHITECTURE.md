@@ -20,9 +20,9 @@ Three independent pieces:
 
 | Piece | Tech | Role |
 | --- | --- | --- |
-| Relay (`server/`) | Node.js + `ws` | Dumb broker: rooms keyed by pair code, forwards messages, announces presence |
-| Desktop (`desktop/`) | C# / WPF / `net11.0-windows` | Full UI, local Windows clipboard, relay client |
-| Android (`android/`) | Kotlin / Jetpack Compose | Full UI, local Android clipboard, relay client |
+| Relay (`server/`) | Node.js + `ws` | Dumb broker: rooms keyed by pair code, forwards JSON control messages and binary file chunks, announces presence |
+| Desktop (`desktop/`) | C# / WPF / `net11.0-windows` | Full UI, local Windows clipboard, relay client, file transfers |
+| Android (`android/`) | Kotlin / Jetpack Compose | Full UI, local Android clipboard, relay client, file transfers |
 
 There is no shared code between desktop and Android: only the JSON protocol
 in `docs/PROTOCOL.md` is shared. Both apps intentionally mirror the same
@@ -52,24 +52,62 @@ User clicks "Send to phone"
 
 The reverse direction is identical (`ClipboardScreen` → "Send to PC").
 
+## File transfer flow (0.2)
+
+```
+Sender (e.g. desktop Files page)
+  → FileTransferService.SendFilesAsync(paths)
+  → creates 16-char transfer id, sends {"type":"file-offer","id","name","size"}
+  → relay forwards offer to the other socket
+Receiver
+  → FileTransferService/FileTransferManager creates temp file (.krane-part)
+  → sends {"type":"file-accept","id"} (auto-accept)
+Sender
+  → waits up to 15 s for accept, then reads 64 KiB chunks
+  → RelayClient.SendFileChunkAsync: binary frame = 16-byte id + payload
+  → relay broadcasts binary frame verbatim to every OTHER socket in the room
+  → receiver writes chunk to the temp file, emits throttled progress
+  → after last chunk: {"type":"file-complete","id","size"}
+  → receiver flushes, renames temp file to a unique name, emits Completed
+Sender
+  → file-complete sent → transfer marked Completed
+```
+
+- Desktop sends each chunk with an awaited `ClientWebSocket.SendAsync`; a
+  `SemaphoreSlim` in `RelayClient` serializes sends so clipboard messages and
+  file chunks cannot interleave on the same socket.
+- Android's `RelayClient.queuedBytes()` reports OkHttp's pending queue; the
+  sender pauses above 4 MiB queued to bound memory.
+- Receive destinations: desktop `%USERPROFILE%\Downloads\Krane`; Android 10+
+  MediaStore `Downloads/Krane`; Android 8–9 app-specific external Downloads.
+- A dropped connection aborts all active transfers on both sides; a peer can
+  also send `file-cancel` at any time.
+
 ## Threading
 
 - **Desktop:** `RelayClient` uses `ClientWebSocket` on a background task.
-  Events (`ConnectionChanged`, `ClipboardReceived`, `SystemMessage`) are
-  raised on the receive-loop thread; `MainWindow` marshals every handler
-  through `Dispatcher.Invoke` before touching WPF controls. Clipboard access
-  from the UI thread is required by WPF and happens inside the dispatcher.
+  Events (`ConnectionChanged`, `ClipboardReceived`, `FileOffered`,
+  `FileAccepted`, `FileChunkReceived`, `FileCompleted`, `FileCanceled`,
+  `SystemMessage`) are raised on the receive-loop thread; `MainWindow`
+  marshals every handler through `Dispatcher.Invoke` before touching WPF
+  controls or `FileTransferService`. Chunks are written synchronously on the
+  receive loop, which preserves order without locks.
 - **Android:** `RelayClient` uses OkHttp's `WebSocketListener` on OkHttp's
   dispatcher threads and posts every callback to `Handler(Looper.getMainLooper())`,
-  so Compose state is only mutated on the main thread.
+  so Compose state is only mutated on the main thread. `FileTransferManager`
+  runs all disk I/O on a dedicated single-thread executor (ordering for
+  chunks) and re-posts progress/state emissions to the main thread.
 
 ## State ownership
 
-- **Android:** all state lives in `KraneApp()` (`connected`, `room`, `serverUrl`,
-  `text`, `status`); screens are stateless and receive callbacks. `RelayClient`
-  is remembered for the composition lifetime and disconnected on dispose.
-- **Desktop:** `MainWindow` owns `_relay`, `_serverUrl`, `_pairCode`; UI state
-  is the XAML controls themselves.
+- **Android:** shared state lives in `KraneApp()` (`connected`, `room`,
+  `serverUrl`, `text`, `status`, `transfers`); screens are stateless and
+  receive callbacks. `RelayClient` and `FileTransferManager` are remembered
+  for the composition lifetime and shut down on dispose.
+- **Desktop:** `MainWindow` owns `_relay`, `_fileTransfers`, `_serverUrl`,
+  `_pairCode`; UI state is the XAML controls themselves. `FileTransferService`
+  owns active transfers and raises `Updated` events with
+  `INotifyPropertyChanged` items bound to the Files page list.
 
 ## Design decisions and known limits
 
@@ -79,7 +117,10 @@ The reverse direction is identical (`ClipboardScreen` → "Send to PC").
 - **Explicit send.** 0.1 sends on button press; automatic clipboard watching
   (with echo suppression) is Phase 2 in the roadmap.
 - **No queue/persistence.** If the peer is offline when a message is sent the
-  relay drops it; the sender is not told.
+  relay drops it; the sender is not told. Files are streamed, not stored, by
+  the relay.
+- **No resume.** An interrupted file transfer must be restarted from the
+  beginning; chunk offsets are not negotiated yet.
 - **No reconnect.** A dropped socket shows "Not connected"; the user reconnects
   from the same dialog. The existing pair code is preserved on desktop.
 - **Single-file UI per app.** Both clients keep all screens in one file
@@ -95,4 +136,6 @@ The reverse direction is identical (`ClipboardScreen` → "Send to PC").
 | Desktop pairing dialog | `desktop/PairingWindow.xaml(.cs)` |
 | Android screen | `android/app/src/main/java/com/krane/app/MainActivity.kt` |
 | Android relay client | `android/app/src/main/java/com/krane/app/RelayClient.kt` |
+| Desktop file transfer | `desktop/Services/FileTransferService.cs` |
+| Android file transfer | `android/app/src/main/java/com/krane/app/FileTransferManager.kt` |
 | Dependencies | `android/gradle/libs.versions.toml`, `server/package.json` |

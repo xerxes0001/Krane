@@ -33,14 +33,16 @@
 - [ ] End-to-end encryption of clipboard payloads (device key exchange)
 - [ ] Capability/JOIN_INTERNET review + privacy page
 
-## Phase 4 — Files and screenshots
+## Phase 4 — Files and screenshots (in progress, 0.2)
 
-- [ ] Chunked, resumable file transfer over the same WebSocket (`file-offer`,
-      `file-chunk`, `file-complete`)
-- [ ] Drag-and-drop on desktop (wiring the existing `Files_Drop` handler)
-- [ ] Android file picker → transfer queue (file names already listed)
+- [x] Chunked file transfer over the same WebSocket (`file-offer`,
+      `file-accept`, binary chunks, `file-complete`, `file-cancel`)
+- [x] Drag-and-drop on desktop
+- [x] Desktop + Android file pickers → transfer queue
+- [x] Progress UI (transfer rows on the Files page, both platforms)
+- [ ] Resume interrupted transfers (chunk offsets / range request)
 - [ ] Screenshots page populated from phone screenshots
-- [ ] Progress UI everywhere (transfer cards on Overview)
+- [ ] Transfer cards on Overview
 
 ## Phase 5 — Friends
 

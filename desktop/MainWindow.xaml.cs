@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using Krane.Desktop.Services;
+using Microsoft.Win32;
 
 namespace Krane.Desktop
 {
@@ -30,6 +33,9 @@ namespace Krane.Desktop
         // RELAY CONNECTION STATE
 
         private readonly RelayClient _relay = new();
+        private readonly FileTransferService _fileTransfers;
+        private readonly ObservableCollection<TransferItem> _transferItems = new();
+        private readonly Dictionary<string, TransferItem> _transferMap = new();
         private string _serverUrl = "ws://localhost:5210";
         private string _pairCode = string.Empty;
 
@@ -47,7 +53,16 @@ namespace Krane.Desktop
             _relay.ClipboardReceived += OnRemoteClipboard;
             _relay.SystemMessage += OnRelaySystemMessage;
 
-            Closed += (_, _) => _relay.Dispose();
+            _fileTransfers = new FileTransferService(_relay);
+            _fileTransfers.Updated += OnTransferUpdated;
+
+            TransfersList.ItemsSource = _transferItems;
+
+            Closed += (_, _) =>
+            {
+                _fileTransfers.Dispose();
+                _relay.Dispose();
+            };
         }
 
         // DARK TITLE BAR (Windows 10 20H1 and newer, including Windows 11)
@@ -285,13 +300,26 @@ namespace Krane.Desktop
             ShowStatus("Linking a friend's account is coming next.", Grey);
         }
 
-        // FILE TRANSFER (PLACEHOLDER)
+        // FILE TRANSFER
 
         private void SendFile_Click(
             object sender,
             RoutedEventArgs e)
         {
-            ShowStatus("Sending files is coming next.", Grey);
+            if (!_relay.IsConnected)
+            {
+                ShowStatus("Connect your phone first.", Grey);
+                return;
+            }
+
+            var dialog = new OpenFileDialog
+            {
+                Title = "Choose files to send",
+                Multiselect = true,
+            };
+
+            if (dialog.ShowDialog(this) == true)
+                _ = _fileTransfers.SendFilesAsync(dialog.FileNames);
         }
 
         private void Files_Drop(
@@ -301,14 +329,82 @@ namespace Krane.Desktop
             if (!e.Data.GetDataPresent(DataFormats.FileDrop))
                 return;
 
-            if (e.Data.GetData(DataFormats.FileDrop) is string[] files)
+            if (e.Data.GetData(DataFormats.FileDrop) is not string[] files || files.Length == 0)
+                return;
+
+            if (!_relay.IsConnected)
             {
-                ShowStatus(
-                    files.Length == 1
-                        ? "1 file ready to send. Sending is coming next."
-                        : files.Length + " files ready to send. Sending is coming next.",
-                    White);
+                ShowStatus("Connect your phone first.", Grey);
+                return;
             }
+
+            _ = _fileTransfers.SendFilesAsync(files);
+        }
+
+        private void OnTransferUpdated(TransferUpdate update)
+        {
+            Dispatcher.Invoke(() =>
+            {
+                if (!_transferMap.TryGetValue(update.Id, out var item))
+                {
+                    item = new TransferItem(update.Name);
+                    _transferMap[update.Id] = item;
+                    _transferItems.Add(item);
+                }
+
+                double progress = update.Total > 0
+                    ? Math.Clamp(update.Bytes * 100.0 / update.Total, 0, 100)
+                    : 0;
+
+                switch (update.State)
+                {
+                    case TransferState.Running:
+                        item.Progress = progress;
+                        item.Detail = update.Total > 0
+                            ? (update.Incoming ? "Receiving " : "Sending ") + progress.ToString("0") + "%"
+                            : (update.Incoming ? "Receiving " : "Sending ") + FormatBytes(update.Bytes);
+                        break;
+
+                    case TransferState.Completed:
+                        item.Progress = 100;
+                        item.Detail = update.Incoming ? "Received" : "Sent";
+                        ShowStatus(
+                            update.Incoming
+                                ? "Received " + update.Name + " — saved to Downloads\\Krane."
+                                : "Sent " + update.Name + ".",
+                            White);
+                        break;
+
+                    case TransferState.Failed:
+                        item.Detail = "Failed";
+                        ShowStatus("Transfer failed: " + (update.Error ?? update.Name), Grey);
+                        break;
+
+                    case TransferState.Canceled:
+                        item.Detail = "Canceled";
+                        ShowStatus("Transfer canceled: " + update.Name, Grey);
+                        break;
+                }
+
+                TransfersEmptyHint.Visibility = _transferItems.Count == 0
+                    ? Visibility.Visible
+                    : Visibility.Collapsed;
+            });
+        }
+
+        private static string FormatBytes(long bytes)
+        {
+            string[] units = { "B", "KB", "MB", "GB", "TB" };
+            double value = bytes;
+            int unit = 0;
+
+            while (value >= 1024 && unit < units.Length - 1)
+            {
+                value /= 1024;
+                unit++;
+            }
+
+            return value.ToString(unit == 0 ? "0" : "0.#") + " " + units[unit];
         }
 
         // SIDEBAR NAVIGATION

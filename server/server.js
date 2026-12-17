@@ -1,9 +1,10 @@
 /*
  * Krane relay server.
  *
- * Devices join a room with a short pair code and exchange JSON messages.
- * The server is deliberately dumb: it keeps a room -> clients map and
- * forwards clipboard messages to every other client in the same room.
+ * Devices join a room with a short pair code and exchange JSON messages
+ * and binary file chunks. The server is deliberately dumb: it keeps a
+ * room -> clients map, forwards clipboard/control messages and relays
+ * binary frames to every other client in the same room.
  *
  * Endpoints:
  *   GET  /            health/status page
@@ -20,7 +21,10 @@ const PORT = Number(process.env.PORT) || 5210;
 const HOST = process.env.HOST || "0.0.0.0";
 const MAX_ROOM_SIZE = 8;
 const MAX_TEXT_LENGTH = 1024 * 1024; // 1 MB of clipboard text
+const MAX_CHUNK_BYTES = 512 * 1024; // clients send 64 KiB chunks
+const MAX_FILE_BYTES = 16 * 1024 * 1024 * 1024; // 16 GiB advertised cap
 const ROOM_PATTERN = /^[A-Z0-9-]{3,24}$/;
+const ID_PATTERN = /^[A-Za-z0-9]{16}$/;
 
 /** @type {Map<string, Set<WebSocket>>} */
 const rooms = new Map();
@@ -42,6 +46,14 @@ function broadcast(room, payload, except) {
   }
 }
 
+function broadcastBinary(room, data, except) {
+  for (const client of roomClients(room)) {
+    if (client !== except && client.readyState === WebSocket.OPEN) {
+      client.send(data, { binary: true });
+    }
+  }
+}
+
 function presence(room, message) {
   broadcast(room, { type: "presence", message });
 }
@@ -57,7 +69,11 @@ const server = http.createServer((req, res) => {
   res.end("Not found.\n");
 });
 
-const wss = new WebSocketServer({ server, path: "/ws", maxPayload: MAX_TEXT_LENGTH + 4096 });
+const wss = new WebSocketServer({
+  server,
+  path: "/ws",
+  maxPayload: 16 + MAX_CHUNK_BYTES,
+});
 
 wss.on("connection", (ws, req) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
@@ -77,6 +93,7 @@ wss.on("connection", (ws, req) => {
   }
 
   ws.meta = { room, device, role };
+  ws.isAlive = true;
   clients.add(ws);
   console.log(`[${room}] ${device} (${role}) joined — ${clients.size} in room`);
 
@@ -86,7 +103,19 @@ wss.on("connection", (ws, req) => {
   });
   presence(room, `${device} connected.`);
 
-  ws.on("message", (data) => {
+  ws.on("pong", () => {
+    ws.isAlive = true;
+  });
+
+  ws.on("message", (data, isBinary) => {
+    // Binary frames are file chunks: first 16 bytes are the transfer id.
+    if (isBinary) {
+      if (!ws.meta) return;
+      if (data.length <= 16) return;
+      broadcastBinary(ws.meta.room, data, ws);
+      return;
+    }
+
     let message;
     try {
       message = JSON.parse(data.toString());
@@ -94,18 +123,52 @@ wss.on("connection", (ws, req) => {
       return send(ws, { type: "error", message: "Malformed JSON." });
     }
 
-    if (message.type === "clipboard") {
-      const text = typeof message.text === "string" ? message.text : "";
-      if (!text) return;
-      if (text.length > MAX_TEXT_LENGTH) {
-        return send(ws, { type: "error", message: "Clipboard text too large." });
+    switch (message.type) {
+      case "clipboard": {
+        const text = typeof message.text === "string" ? message.text : "";
+        if (!text) return;
+        if (text.length > MAX_TEXT_LENGTH) {
+          return send(ws, { type: "error", message: "Clipboard text too large." });
+        }
+        broadcast(room, { type: "clipboard", text, from: device }, ws);
+        return;
       }
-      broadcast(room, { type: "clipboard", text, from: device }, ws);
-      return;
-    }
 
-    if (message.type === "ping") {
-      send(ws, { type: "pong" });
+      case "file-offer": {
+        if (typeof message.id !== "string" || !ID_PATTERN.test(message.id)) {
+          return send(ws, { type: "error", message: "Invalid transfer id." });
+        }
+        if (typeof message.name !== "string" || !message.name || message.name.length > 255) {
+          return send(ws, { type: "error", message: "Invalid file name." });
+        }
+        if (
+          typeof message.size !== "number" ||
+          !Number.isFinite(message.size) ||
+          message.size < 0 ||
+          message.size > MAX_FILE_BYTES
+        ) {
+          return send(ws, { type: "error", message: "Invalid file size." });
+        }
+        broadcast(room, message, ws);
+        return;
+      }
+
+      case "file-accept":
+      case "file-complete":
+      case "file-cancel": {
+        if (typeof message.id !== "string" || !ID_PATTERN.test(message.id)) {
+          return send(ws, { type: "error", message: "Invalid transfer id." });
+        }
+        broadcast(room, message, ws);
+        return;
+      }
+
+      case "ping":
+        send(ws, { type: "pong" });
+        return;
+
+      default:
+        return;
     }
   });
 
@@ -124,7 +187,7 @@ wss.on("connection", (ws, req) => {
   });
 });
 
-// Keep idle mobile connections alive.
+// Keep idle mobile connections alive and drop dead sockets.
 const heartbeat = setInterval(() => {
   for (const ws of wss.clients) {
     if (ws.isAlive === false) {
@@ -135,13 +198,6 @@ const heartbeat = setInterval(() => {
     ws.ping();
   }
 }, 30000);
-
-wss.on("connection", (ws) => {
-  ws.isAlive = true;
-  ws.on("pong", () => {
-    ws.isAlive = true;
-  });
-});
 
 wss.on("close", () => clearInterval(heartbeat));
 

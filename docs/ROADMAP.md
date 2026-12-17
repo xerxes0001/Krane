@@ -44,12 +44,16 @@
 - [ ] Screenshots page populated from phone screenshots
 - [ ] Transfer cards on Overview
 
-## Phase 5 — Friends
+## Phase 5 — Friends (in progress, 0.2)
 
-- [ ] Friend request/accept flow (`friend-request` / `friend-accept`)
-- [ ] Relay account registry; links between accounts
-- [ ] Send text/files to linked friends; shared rooms per friendship pair
-- [ ] Presence and notification badges
+- [x] Friend request/accept/decline/remove flow (`friend-request` /
+      `friend-accept` / `friend-decline` / `friend-remove`, linked by friend code)
+- [x] Relay account registry with persistent links (`server/data/accounts.json`)
+- [x] Send text/files to linked friends (direct clipboard + chunked file routing)
+- [x] Presence (online/offline) in the friends list
+- [ ] Notification badges / sound for incoming friend messages and requests
+- [ ] Block/report and rate limiting
+- [ ] Real account auth (Phase 3 Google sign-in) instead of self-asserted ids
 
 ## Phase 6 — Ship it
 

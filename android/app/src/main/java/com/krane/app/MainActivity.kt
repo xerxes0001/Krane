@@ -15,7 +15,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -136,6 +138,7 @@ private fun KraneApp() {
     }
     val relay = remember { RelayClient() }
     val transferManager = remember { FileTransferManager(context) }
+    val account = remember { AccountStore(context) }
     val transfers = remember { mutableStateListOf<TransferRow>() }
 
     var connected by rememberSaveable { mutableStateOf(false) }
@@ -143,18 +146,32 @@ private fun KraneApp() {
     var serverUrl by rememberSaveable { mutableStateOf("ws://10.0.2.2:5210") }
     var text by rememberSaveable { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
+    var friends by remember { mutableStateOf(FriendsSnapshot()) }
 
     LaunchedEffect(Unit) {
         relay.onConnected = {
             connected = it
-            if (!it) transferManager.abortAll("Connection lost.")
+            if (!it) {
+                transferManager.abortAll("Connection lost.")
+                friends = friends.copy(
+                    friends = friends.friends.map { friend -> friend.copy(online = false) },
+                    incoming = emptyList()
+                )
+            }
         }
         relay.onStatus = { status = it }
-        relay.onClipboard = { incoming ->
+        relay.onClipboard = { incoming, from, direct ->
             text = incoming
             clipboard.setPrimaryClip(ClipData.newPlainText("Krane", incoming))
-            status = "Received from PC — copied to this phone's clipboard."
+            status = if (direct) {
+                "Received from ${from.ifEmpty { "a friend" }} — copied to this phone's clipboard."
+            } else {
+                "Received from PC — copied to this phone's clipboard."
+            }
         }
+        relay.onFriends = { friends = it }
+        relay.onFriendRequest = { _, name -> status = "$name wants to link with you." }
+        relay.onFriendRequested = { _, name -> status = "Friend request sent to $name." }
 
         transferManager.onUpdate = { update ->
             val row = TransferRow(
@@ -211,10 +228,12 @@ private fun KraneApp() {
                     connected = connected,
                     room = room,
                     serverUrl = serverUrl,
+                    account = account,
+                    friends = friends,
                     onConnect = { server, code, device ->
                         serverUrl = server
                         room = code
-                        relay.connect(server, code, device)
+                        relay.connect(server, code, device, account.id, account.secret, account.name)
                     },
                     onDisconnect = { relay.disconnect() }
                 )
@@ -225,15 +244,32 @@ private fun KraneApp() {
                     text = text,
                     onTextChange = { text = it },
                     status = status,
-                    onStatusChange = { status = it }
+                    onStatusChange = { status = it },
+                    friends = friends
                 )
 
                 2 -> FilesScreen(
                     connected = connected,
+                    friends = friends.friends,
                     transfers = transfers,
-                    onSend = { uris -> transferManager.sendFiles(relay, uris) }
+                    onSend = { uris, to -> transferManager.sendFiles(relay, uris, to) }
                 )
-                else -> FriendsScreen()
+                else -> FriendsScreen(
+                    relay = relay,
+                    connected = connected,
+                    account = account,
+                    friends = friends,
+                    onSendFiles = { uris, to -> transferManager.sendFiles(relay, uris, to) },
+                    onSendText = { friend ->
+                        if (text.isBlank()) {
+                            status = "Write the text in Clipboard first, then send it here."
+                        } else {
+                            relay.sendClipboard(text, friend.id)
+                            status = "Sent text to ${friend.name}."
+                        }
+                    },
+                    onStatusChange = { status = it }
+                )
             }
         }
     }
@@ -247,6 +283,8 @@ private fun HomeScreen(
     connected: Boolean,
     room: String,
     serverUrl: String,
+    account: AccountStore,
+    friends: FriendsSnapshot,
     onConnect: (server: String, code: String, device: String) -> Unit,
     onDisconnect: () -> Unit
 ) {
@@ -288,7 +326,7 @@ private fun HomeScreen(
         Spacer(Modifier.height(44.dp))
         SectionTitle("Devices")
         Hairline()
-        ListRow("This phone", "Not signed in", action = "Sign in") { soon("Google sign-in") }
+        ListRow("This phone", "${account.name} · ${account.code}", action = "Friends") { openTab(3) }
         Hairline()
         ListRow(
             "Windows PC",
@@ -302,11 +340,19 @@ private fun HomeScreen(
         Spacer(Modifier.height(36.dp))
         SectionTitle("Friends")
         Hairline()
-        ListRow("No one yet", "Link a friend to share text and large files.", action = "Add") { openTab(3) }
+        if (friends.friends.isEmpty()) {
+            ListRow("No one yet", "Link a friend to share text and large files.", action = "Add") { openTab(3) }
+        } else {
+            ListRow(
+                friends.friends.joinToString(", ") { it.name },
+                "${friends.friends.count { it.online }} online · ${friends.friends.size} linked",
+                action = "Manage"
+            ) { openTab(3) }
+        }
         Hairline()
 
         Spacer(Modifier.height(40.dp))
-        Text("Krane 0.1, early build", fontSize = 12.sp, color = K.Muted)
+        Text("Krane 0.2, early build", fontSize = 12.sp, color = K.Muted)
         Spacer(Modifier.height(24.dp))
     }
 
@@ -352,7 +398,8 @@ private fun ClipboardScreen(
     text: String,
     onTextChange: (String) -> Unit,
     status: String,
-    onStatusChange: (String) -> Unit
+    onStatusChange: (String) -> Unit,
+    friends: FriendsSnapshot
 ) {
     val context = LocalContext.current
     val manager = remember {
@@ -421,6 +468,28 @@ private fun ClipboardScreen(
             shape = RoundedCornerShape(10.dp),
             modifier = Modifier.fillMaxWidth()
         ) { Text("Send to PC", color = if (connected) K.White else K.Muted) }
+
+        if (friends.friends.isNotEmpty()) {
+            Spacer(Modifier.height(16.dp))
+            Text("Send to a friend", fontSize = 12.sp, color = K.Muted)
+            Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                friends.friends.forEach { friend ->
+                    Chip(friend.name + if (friend.online) "" else " · offline") {
+                        if (text.isBlank()) {
+                            onStatusChange("Nothing to send.")
+                        } else {
+                            relay.sendClipboard(text, friend.id)
+                            onStatusChange("Sent to ${friend.name}.")
+                        }
+                    }
+                }
+            }
+        }
+
         Spacer(Modifier.height(8.dp))
         Text(
             when {
@@ -445,11 +514,13 @@ private data class TransferRow(
 @Composable
 private fun FilesScreen(
     connected: Boolean,
+    friends: List<FriendInfo>,
     transfers: List<TransferRow>,
-    onSend: (List<Uri>) -> Unit
+    onSend: (List<Uri>, String?) -> Unit
 ) {
     val context = LocalContext.current
     var picked by remember { mutableStateOf<List<Pair<Uri, String>>>(emptyList()) }
+    var targetId by remember { mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isNotEmpty()) picked = uris.map { it to displayName(context, it) }
     }
@@ -457,12 +528,25 @@ private fun FilesScreen(
     Page {
         ScreenHeader("Files", "Send photos, videos and big folders to your PC or a friend.")
 
+        Text("Send to", fontSize = 12.sp, color = K.Muted)
+        Spacer(Modifier.height(8.dp))
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Chip("My PC", selected = targetId == null) { targetId = null }
+            friends.forEach { friend ->
+                Chip(friend.name, selected = targetId == friend.id) { targetId = friend.id }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             PrimaryButton("Choose files") { picker.launch("*/*") }
             if (picked.isNotEmpty()) {
                 PrimaryButton(if (connected) "Send ${picked.size}" else "Not connected") {
                     if (connected) {
-                        onSend(picked.map { it.first })
+                        onSend(picked.map { it.first }, targetId)
                         picked = emptyList()
                     }
                 }
@@ -485,8 +569,9 @@ private fun FilesScreen(
                 Hairline()
             }
             Spacer(Modifier.height(14.dp))
+            val targetName = friends.firstOrNull { it.id == targetId }?.name ?: "your PC"
             Body(
-                if (connected) "Files stream straight to your PC. Nothing is uploaded to a third party."
+                if (connected) "Files stream straight to $targetName. Nothing is uploaded to a third party."
                 else "Connect your PC to send these files."
             )
         }
@@ -561,50 +646,149 @@ private fun formatBytes(bytes: Long): String {
 }
 
 @Composable
-private fun FriendsScreen() {
+private fun FriendsScreen(
+    relay: RelayClient,
+    connected: Boolean,
+    account: AccountStore,
+    friends: FriendsSnapshot,
+    onSendFiles: (List<Uri>, String) -> Unit,
+    onSendText: (FriendInfo) -> Unit,
+    onStatusChange: (String) -> Unit
+) {
     val context = LocalContext.current
-    var showDialog by remember { mutableStateOf(false) }
-    var email by remember { mutableStateOf("") }
+    val clipboard = remember {
+        context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    }
+    var codeInput by remember { mutableStateOf("") }
+    var sendTarget by remember { mutableStateOf<String?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        val target = sendTarget
+        sendTarget = null
+        if (uris.isNotEmpty() && target != null) onSendFiles(uris, target)
+    }
 
     Page {
         ScreenHeader("Friends", "Share instantly with people you trust.")
-        Body("When you and a friend have linked accounts, anything either of you sends arrives on the other's devices straight away. You only receive from people you've linked.")
-        Spacer(Modifier.height(24.dp))
-        PrimaryButton("Add a friend") { showDialog = true }
+        Body("Link a friend with their friend code. Once you're linked, anything either of you sends arrives on the other's devices straight away. You only ever receive from people you've linked.")
 
-        Spacer(Modifier.height(40.dp))
+        Spacer(Modifier.height(22.dp))
+        Column(
+            Modifier.fillMaxWidth()
+                .background(K.Card, RoundedCornerShape(12.dp))
+                .border(1.dp, K.Line, RoundedCornerShape(12.dp))
+                .padding(horizontal = 18.dp, vertical = 16.dp)
+        ) {
+            Text("Your friend code", fontSize = 12.sp, color = K.Grey)
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    account.code,
+                    fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = K.White,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Krane", account.code))
+                    onStatusChange("Friend code copied.")
+                }) { Text("Copy", color = K.White) }
+            }
+        }
+
+        if (!connected) {
+            Spacer(Modifier.height(14.dp))
+            Body("You're offline. Connect your PC first to link friends and send to them.")
+        }
+
+        Spacer(Modifier.height(22.dp))
+        SectionTitle("Link a friend")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            KraneField(
+                codeInput,
+                { codeInput = it.uppercase() },
+                "Friend code",
+                "XXXX-XXXX-XXXX",
+                Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(10.dp))
+            PrimaryButton("Send request") {
+                val code = AccountStore.normalizeCode(codeInput)
+                when {
+                    code.length != 12 -> onStatusChange("Enter a friend code like ABCD-EFGH-JKLM.")
+                    !connected -> onStatusChange("Connect your PC first to get online for friends.")
+                    else -> {
+                        relay.sendFriendRequest(code)
+                        codeInput = ""
+                    }
+                }
+            }
+        }
+
+        if (friends.incoming.isNotEmpty()) {
+            Spacer(Modifier.height(28.dp))
+            SectionTitle("Requests")
+            Hairline()
+            friends.incoming.forEach { request ->
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        request.name,
+                        fontSize = 15.sp, color = K.White,
+                        modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    GhostButton("Accept") { relay.acceptFriend(request.id) }
+                    Spacer(Modifier.width(6.dp))
+                    TextButton(onClick = { relay.declineFriend(request.id) }) {
+                        Text("Decline", color = K.Grey)
+                    }
+                }
+                Hairline()
+            }
+        }
+
+        Spacer(Modifier.height(28.dp))
         SectionTitle("Linked friends")
         Hairline()
-        Spacer(Modifier.height(14.dp))
-        Body("No one yet.")
-    }
-
-    if (showDialog) {
-        AlertDialog(
-            onDismissRequest = { showDialog = false },
-            containerColor = K.Card,
-            title = { Text("Add a friend", color = K.White) },
-            text = {
-                Column {
-                    Text("Enter the Google account your friend uses for Krane.", fontSize = 14.sp, color = K.Grey)
-                    Spacer(Modifier.height(14.dp))
-                    KraneField(email, { email = it }, "Email", "name@gmail.com")
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = email.contains("@"),
-                    onClick = {
-                        showDialog = false
-                        email = ""
-                        Toast.makeText(context, "Friend requests are coming next.", Toast.LENGTH_SHORT).show()
+        if (friends.friends.isEmpty()) {
+            Spacer(Modifier.height(14.dp))
+            Body("No one yet. Share your friend code, or enter theirs above.")
+        } else {
+            friends.friends.forEach { friend ->
+                Column(Modifier.fillMaxWidth().padding(vertical = 14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                friend.name,
+                                fontSize = 16.sp, fontWeight = FontWeight.Medium, color = K.White,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                if (friend.online) "Online" else "Offline",
+                                fontSize = 13.sp, color = if (friend.online) K.White else K.Grey
+                            )
+                        }
+                        TextButton(onClick = { relay.removeFriend(friend.id) }) {
+                            Text("Remove", color = K.Grey)
+                        }
                     }
-                ) { Text("Send request", color = K.White) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDialog = false }) { Text("Cancel", color = K.Grey) }
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GhostButton("Send files") {
+                            if (!connected) {
+                                onStatusChange("Connect your PC first to send files.")
+                            } else {
+                                sendTarget = friend.id
+                                picker.launch("*/*")
+                            }
+                        }
+                        GhostButton("Send text") { onSendText(friend) }
+                    }
+                }
+                Hairline()
             }
-        )
+            Spacer(Modifier.height(24.dp))
+        }
     }
 }
 
@@ -688,17 +872,37 @@ private fun GhostButton(label: String, onClick: () -> Unit) {
 }
 
 @Composable
+private fun Chip(label: String, selected: Boolean = false, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .background(if (selected) K.White else K.Card, RoundedCornerShape(8.dp))
+            .border(1.dp, if (selected) K.White else K.Line, RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Text(
+            label,
+            fontSize = 13.sp,
+            color = if (selected) K.Bg else K.White,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
 private fun KraneField(
     value: String,
     onValueChange: (String) -> Unit,
     label: String,
-    placeholder: String
+    placeholder: String,
+    modifier: Modifier = Modifier
 ) {
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         label = { Text(label, color = K.Muted) },
         placeholder = { Text(placeholder, color = K.Muted) },
         shape = RoundedCornerShape(10.dp),

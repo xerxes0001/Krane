@@ -307,16 +307,16 @@
 
                     <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,12,0,12"/>
 
-                    <Button Style="{StaticResource TextButton}" Click="SignIn_Click" Padding="12,8">
+                    <Button Style="{StaticResource TextButton}" Click="AddFriend_Click" Padding="12,8">
                         <StackPanel Orientation="Horizontal">
                             <Border Width="32" Height="32" CornerRadius="16" Background="#1E1E1E">
                                 <TextBlock Style="{StaticResource Glyph}" Text="&#xE77B;" FontSize="14"
                                            Foreground="{StaticResource GreyBrush}" HorizontalAlignment="Center"/>
                             </Border>
                             <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="Sign in with Google" FontSize="13" FontWeight="SemiBold"
+                                <TextBlock x:Name="AccountNameText" Text="Krane account" FontSize="13" FontWeight="SemiBold"
                                            Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                                <TextBlock Text="Not signed in" FontSize="12" Foreground="{StaticResource MutedBrush}"/>
+                                <TextBlock x:Name="AccountCodeText" Text="—" FontSize="12" Foreground="{StaticResource MutedBrush}"/>
                             </StackPanel>
                         </StackPanel>
                     </Button>
@@ -367,7 +367,7 @@
                                     <TextBlock Text="Copy on your phone, paste on your PC." FontSize="22"
                                                FontWeight="SemiBold" TextWrapping="Wrap" LineHeight="30"/>
                                     <TextBlock Style="{StaticResource Secondary}" Margin="0,12,0,24"
-                                               Text="Pair your Android phone with this computer using your Google account. Text you copy on one shows up on the other."/>
+                                               Text="Pair your Android phone with this computer using a short code, or link a friend. Text and files you send on one show up on the other."/>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{StaticResource PrimaryButton}" Content="Connect your phone" Click="ConnectDevice_Click"/>
                                         <Button Style="{StaticResource GhostButton}" Content="Add a friend" Margin="10,0,0,0" Click="AddFriend_Click"/>
@@ -510,15 +510,108 @@
                 </StackPanel>
 
                 <!-- Friends -->
-                <StackPanel x:Name="FriendsPage" Visibility="Collapsed" MaxWidth="560" HorizontalAlignment="Left">
-                    <TextBlock Style="{StaticResource Secondary}"
-                               Text="When you and a friend have linked accounts, anything either of you sends arrives on the other's devices straight away. You only ever receive from people you've linked."/>
-                    <Button Style="{StaticResource PrimaryButton}" Content="Add a friend" Margin="0,22,0,0"
-                            HorizontalAlignment="Left" Click="AddFriend_Click"/>
-                    <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,32,0,18"/>
-                    <TextBlock Text="Linked friends" Style="{StaticResource SectionTitle}"/>
-                    <TextBlock Style="{StaticResource Secondary}" Margin="0,6,0,0" Text="No one yet."/>
-                </StackPanel>
+                <ScrollViewer x:Name="FriendsPage" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled" Padding="0,0,14,24">
+                    <StackPanel MaxWidth="640" HorizontalAlignment="Left">
+                        <TextBlock Style="{StaticResource Secondary}"
+                                   Text="Link a friend with their friend code. Once you're linked, anything either of you sends arrives on the other's devices straight away. You only ever receive from people you've linked."/>
+
+                        <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="1" CornerRadius="12" Padding="20,16" Margin="0,20,0,0">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="Your friend code" FontSize="12.5" Foreground="{StaticResource GreyBrush}"/>
+                                    <TextBlock x:Name="FriendCodeText" Text="—" FontSize="22" FontWeight="SemiBold"
+                                               FontFamily="Consolas" Margin="0,4,0,0"/>
+                                </StackPanel>
+                                <Button Grid.Column="1" Style="{StaticResource GhostButton}" Content="Copy code"
+                                        VerticalAlignment="Center" Click="CopyFriendCode_Click"/>
+                            </Grid>
+                        </Border>
+
+                        <TextBlock Text="Link a friend" Style="{StaticResource SectionTitle}" Margin="0,22,0,10"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="FriendCodeInput" Style="{StaticResource EditorBox}" Padding="14,10"
+                                     FontSize="14" FontFamily="Consolas"/>
+                            <TextBlock IsHitTestVisible="False" Margin="16,12" Foreground="{StaticResource MutedBrush}"
+                                       Text="Friend code, for example ABCD-EFGH-JKLM" FontSize="14">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Text, ElementName=FriendCodeInput}" Value="">
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <Button Grid.Column="1" Style="{StaticResource PrimaryButton}" Content="Send request"
+                                    Margin="10,0,0,0" Click="LinkFriend_Click"/>
+                        </Grid>
+
+                        <StackPanel x:Name="RequestsSection" Visibility="Collapsed" Margin="0,26,0,0">
+                            <TextBlock Text="Requests" Style="{StaticResource SectionTitle}"/>
+                            <ItemsControl x:Name="RequestsList" Margin="0,2,0,0">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="0,8,0,8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{Binding Name}" VerticalAlignment="Center" FontSize="14"/>
+                                            <Button Grid.Column="1" Style="{StaticResource GhostButton}" Content="Accept"
+                                                    Padding="14,7" Tag="{Binding Id}" Click="AcceptFriend_Click"/>
+                                            <Button Grid.Column="2" Style="{StaticResource TextButton}" Content="Decline"
+                                                    Padding="12,7" Margin="6,0,0,0" Tag="{Binding Id}" Click="DeclineFriend_Click"/>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,10,0,0"/>
+                        </StackPanel>
+
+                        <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,26,0,18"/>
+                        <TextBlock Text="Linked friends" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock x:Name="FriendsEmptyHint" Style="{StaticResource Secondary}" Margin="0,6,0,0"
+                                   Text="No one yet. Share your friend code, or enter theirs above."/>
+                        <ItemsControl x:Name="FriendsList" Margin="0,2,0,0">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="0,10,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Name}" FontSize="14.5"/>
+                                            <TextBlock Text="{Binding Status}" FontSize="12"
+                                                       Foreground="{StaticResource GreyBrush}" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Style="{StaticResource GhostButton}" Content="Send files"
+                                                Padding="14,7" Tag="{Binding Id}" Click="SendFilesToFriend_Click"/>
+                                        <Button Grid.Column="2" Style="{StaticResource GhostButton}" Content="Send text"
+                                                Padding="14,7" Margin="8,0,0,0" Tag="{Binding Id}" Click="SendTextToFriend_Click"/>
+                                        <Button Grid.Column="3" Style="{StaticResource TextButton}" Content="Remove"
+                                                Padding="10,7" Margin="6,0,0,0" Tag="{Binding Id}" Click="RemoveFriend_Click"/>
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </ScrollViewer>
 
                 <!-- My devices -->
                 <StackPanel x:Name="DevicesPage" Visibility="Collapsed" MaxWidth="560" HorizontalAlignment="Left">
@@ -539,10 +632,10 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel>
-                            <TextBlock Text="Google account" Style="{StaticResource SectionTitle}"/>
-                            <TextBlock Style="{StaticResource Secondary}" Margin="0,4,0,0" Text="Not signed in."/>
+                            <TextBlock Text="Krane account" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock x:Name="SettingsAccountText" Style="{StaticResource Secondary}" Margin="0,4,0,0" Text="This computer's account."/>
                         </StackPanel>
-                        <Button Grid.Column="1" Style="{StaticResource GhostButton}" Content="Sign in" Click="SignIn_Click"/>
+                        <Button Grid.Column="1" Style="{StaticResource GhostButton}" Content="Friends" Click="AddFriend_Click"/>
                     </Grid>
                     <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,22,0,22"/>
                     <StackPanel>

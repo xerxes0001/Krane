@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -11,6 +12,15 @@ using Microsoft.Win32;
 
 namespace Krane.Desktop
 {
+    // Row models for the Friends page lists.
+    public sealed class FriendListItem
+    {
+        public string Id { get; init; } = string.Empty;
+        public string Name { get; init; } = string.Empty;
+        public bool Online { get; init; }
+        public string Status => Online ? "Online" : "Offline";
+    }
+
     public partial class MainWindow : Window
     {
         // KRANE MONOCHROME COLOUR SYSTEM
@@ -36,6 +46,9 @@ namespace Krane.Desktop
         private readonly FileTransferService _fileTransfers;
         private readonly ObservableCollection<TransferItem> _transferItems = new();
         private readonly Dictionary<string, TransferItem> _transferMap = new();
+        private readonly KraneAccount _account = KraneAccount.LoadOrCreate("Windows PC");
+        private readonly ObservableCollection<FriendListItem> _friends = new();
+        private readonly ObservableCollection<FriendListItem> _requests = new();
         private string _serverUrl = "ws://localhost:5210";
         private string _pairCode = string.Empty;
 
@@ -49,14 +62,24 @@ namespace Krane.Desktop
             DeviceStatus.Text = "●  Not connected";
             DeviceStatus.Foreground = Grey;
 
+            AccountNameText.Text = _account.Name;
+            AccountCodeText.Text = _account.Code;
+            FriendCodeText.Text = _account.Code;
+            SettingsAccountText.Text = _account.Name + " · " + _account.Code;
+
             _relay.ConnectionChanged += OnRelayConnectionChanged;
             _relay.ClipboardReceived += OnRemoteClipboard;
             _relay.SystemMessage += OnRelaySystemMessage;
+            _relay.FriendsUpdated += OnFriendsUpdated;
+            _relay.FriendRequested += OnFriendRequested;
+            _relay.FriendRequestSent += OnFriendRequestSent;
 
             _fileTransfers = new FileTransferService(_relay);
             _fileTransfers.Updated += OnTransferUpdated;
 
             TransfersList.ItemsSource = _transferItems;
+            FriendsList.ItemsSource = _friends;
+            RequestsList.ItemsSource = _requests;
 
             Closed += (_, _) =>
             {
@@ -204,7 +227,13 @@ namespace Krane.Desktop
 
             try
             {
-                await _relay.ConnectAsync(_serverUrl, _pairCode, "Windows PC");
+                await _relay.ConnectAsync(
+                    _serverUrl,
+                    _pairCode,
+                    "Windows PC",
+                    _account.Id,
+                    _account.Secret,
+                    _account.Name);
                 ShowStatus("Connected. Pair code " + _pairCode + ".", White);
             }
             catch (Exception ex)
@@ -255,24 +284,37 @@ namespace Krane.Desktop
                 SendToPhoneButton.IsEnabled = connected;
 
                 if (!connected)
+                {
                     ShowStatus("Disconnected from the relay.", Grey);
+
+                    var friends = _friends.Select(f => new FriendListItem { Id = f.Id, Name = f.Name }).ToList();
+                    _friends.Clear();
+                    foreach (var friend in friends)
+                        _friends.Add(friend);
+                    _requests.Clear();
+                    RequestsSection.Visibility = Visibility.Collapsed;
+                }
             });
         }
 
-        private void OnRemoteClipboard(string text)
+        private void OnRemoteClipboard(string text, string from, bool direct)
         {
             Dispatcher.Invoke(() =>
             {
                 ClipboardInput.Text = text;
 
+                string source = direct
+                    ? (string.IsNullOrEmpty(from) ? "a friend" : from)
+                    : "phone";
+
                 try
                 {
                     Clipboard.SetText(text);
-                    ShowStatus("Received from phone — copied to Windows clipboard.", White);
+                    ShowStatus("Received from " + source + " — copied to Windows clipboard.", White);
                 }
                 catch (Exception)
                 {
-                    ShowStatus("Received from phone.", White);
+                    ShowStatus("Received from " + source + ".", White);
                 }
             });
         }
@@ -282,22 +324,215 @@ namespace Krane.Desktop
             Dispatcher.Invoke(() => ShowStatus(message, Grey));
         }
 
-        // GOOGLE SIGN-IN (PLACEHOLDER)
+        // FRIENDS
 
-        private void SignIn_Click(
-            object sender,
-            RoutedEventArgs e)
+        private void OnFriendsUpdated(FriendSnapshot snapshot)
         {
-            ShowStatus("Google sign-in is coming next.", Grey);
+            Dispatcher.Invoke(() =>
+            {
+                _friends.Clear();
+                foreach (var friend in snapshot.Friends)
+                {
+                    _friends.Add(new FriendListItem
+                    {
+                        Id = friend.Id,
+                        Name = friend.Name,
+                        Online = friend.Online,
+                    });
+                }
+
+                _requests.Clear();
+                foreach (var request in snapshot.Incoming)
+                {
+                    _requests.Add(new FriendListItem { Id = request.Id, Name = request.Name });
+                }
+
+                RequestsSection.Visibility = _requests.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                FriendsEmptyHint.Visibility = _friends.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            });
         }
 
-        // FRIENDS (PLACEHOLDER)
+        private void OnFriendRequested(string fromId, string name)
+        {
+            Dispatcher.Invoke(() => ShowStatus(name + " wants to link with you. Open Friends to respond.", White));
+        }
+
+        private void OnFriendRequestSent(string toId, string name)
+        {
+            Dispatcher.Invoke(() => ShowStatus("Friend request sent to " + name + ".", White));
+        }
+
+        private void OpenFriends()
+        {
+            SyncSidebar("Friends");
+            PageTitle.Text = "Friends";
+            PageSubtitle.Text = "Share instantly with people you trust.";
+            ShowPage(FriendsPage);
+            ShowStatus("Link a friend with their friend code.", Grey);
+            FriendCodeInput.Focus();
+        }
 
         private void AddFriend_Click(
             object sender,
             RoutedEventArgs e)
         {
-            ShowStatus("Linking a friend's account is coming next.", Grey);
+            OpenFriends();
+        }
+
+        private void CopyFriendCode_Click(
+            object sender,
+            RoutedEventArgs e)
+        {
+            try
+            {
+                Clipboard.SetText(_account.Code);
+                ShowStatus("Friend code copied to Windows clipboard.", White);
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Clipboard error: " + ex.Message, Grey);
+            }
+        }
+
+        private async void LinkFriend_Click(
+            object sender,
+            RoutedEventArgs e)
+        {
+            string code = KraneAccount.NormalizeCode(FriendCodeInput.Text);
+
+            if (code.Length != 12)
+            {
+                ShowStatus("Enter a friend code like ABCD-EFGH-JKLM.", Grey);
+                return;
+            }
+
+            if (!_relay.IsConnected)
+            {
+                ShowStatus("Connect your phone first — pairing also gets you online for friends.", Grey);
+                return;
+            }
+
+            try
+            {
+                await _relay.SendFriendRequestAsync(code);
+                FriendCodeInput.Clear();
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Could not send request: " + ex.Message, Grey);
+            }
+        }
+
+        private async void AcceptFriend_Click(
+            object sender,
+            RoutedEventArgs e)
+        {
+            if (sender is not FrameworkElement { Tag: string friendId })
+                return;
+
+            try
+            {
+                await _relay.AcceptFriendAsync(friendId);
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Could not accept: " + ex.Message, Grey);
+            }
+        }
+
+        private async void DeclineFriend_Click(
+            object sender,
+            RoutedEventArgs e)
+        {
+            if (sender is not FrameworkElement { Tag: string friendId })
+                return;
+
+            try
+            {
+                await _relay.DeclineFriendAsync(friendId);
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Could not decline: " + ex.Message, Grey);
+            }
+        }
+
+        private async void RemoveFriend_Click(
+            object sender,
+            RoutedEventArgs e)
+        {
+            if (sender is not FrameworkElement { Tag: string friendId })
+                return;
+
+            try
+            {
+                await _relay.RemoveFriendAsync(friendId);
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Could not remove friend: " + ex.Message, Grey);
+            }
+        }
+
+        private void SendFilesToFriend_Click(
+            object sender,
+            RoutedEventArgs e)
+        {
+            if (sender is not FrameworkElement { Tag: string friendId })
+                return;
+
+            if (!_relay.IsConnected)
+            {
+                ShowStatus("Connect first to send files.", Grey);
+                return;
+            }
+
+            var dialog = new OpenFileDialog
+            {
+                Title = "Choose files to send",
+                Multiselect = true,
+            };
+
+            if (dialog.ShowDialog(this) != true)
+                return;
+
+            string name = _friends.FirstOrDefault(f => f.Id == friendId)?.Name ?? "friend";
+            ShowStatus("Sending " + dialog.FileNames.Length + " file(s) to " + name + "...", Grey);
+            _ = _fileTransfers.SendFilesAsync(dialog.FileNames, friendId);
+        }
+
+        private async void SendTextToFriend_Click(
+            object sender,
+            RoutedEventArgs e)
+        {
+            if (sender is not FrameworkElement { Tag: string friendId })
+                return;
+
+            if (!_relay.IsConnected)
+            {
+                ShowStatus("Connect first to send text.", Grey);
+                return;
+            }
+
+            string content = ClipboardInput.Text;
+
+            if (string.IsNullOrWhiteSpace(content))
+            {
+                ShowStatus("Write the text in Clipboard first, then send it here.", Grey);
+                return;
+            }
+
+            string name = _friends.FirstOrDefault(f => f.Id == friendId)?.Name ?? "friend";
+
+            try
+            {
+                await _relay.SendClipboardAsync(content, friendId);
+                ShowStatus("Sent text to " + name + ".", White);
+            }
+            catch (Exception ex)
+            {
+                ShowStatus("Send failed: " + ex.Message, Grey);
+            }
         }
 
         // FILE TRANSFER
@@ -443,7 +678,7 @@ namespace Krane.Desktop
                     PageTitle.Text = "Files";
                     PageSubtitle.Text = "Send files to your phone or a friend.";
                     ShowPage(FilesPage);
-                    ShowStatus("File transfer is coming soon.", Grey);
+                    ShowStatus("Drop files to send them to your phone, or pick a friend to send to.", Grey);
                     break;
 
                 case "Screenshots":
@@ -454,10 +689,7 @@ namespace Krane.Desktop
                     break;
 
                 case "Friends":
-                    PageTitle.Text = "Friends";
-                    PageSubtitle.Text = "Share instantly with people you trust.";
-                    ShowPage(FriendsPage);
-                    ShowStatus("Friends selected.", Grey);
+                    OpenFriends();
                     break;
 
                 case "My Devices":

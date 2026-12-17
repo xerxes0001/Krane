@@ -6,6 +6,7 @@ Desktop.ini
 # Node
 node_modules/
 npm-debug.log*
+server/data/
 
 # .NET
 bin/

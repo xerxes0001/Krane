@@ -78,14 +78,14 @@ class FileTransferManager(private val context: Context) {
         relay.onFileCanceled = { id, reason -> scope.launch { abort(id, reason) } }
     }
 
-    fun sendFiles(relay: RelayClient, uris: List<Uri>) {
+    fun sendFiles(relay: RelayClient, uris: List<Uri>, to: String? = null) {
         if (!relay.isConnected) {
-            postStatus("Connect your PC first.")
+            postStatus(if (to.isNullOrEmpty()) "Connect your PC first." else "Connect first to send files.")
             return
         }
 
         scope.launch {
-            for (uri in uris) sendOne(relay, uri)
+            for (uri in uris) sendOne(relay, uri, to)
         }
     }
 
@@ -116,7 +116,7 @@ class FileTransferManager(private val context: Context) {
 
     // OUTGOING
 
-    private suspend fun sendOne(relay: RelayClient, uri: Uri) {
+    private suspend fun sendOne(relay: RelayClient, uri: Uri, to: String?) {
         val meta = queryMeta(uri)
         if (meta == null) {
             postStatus("Could not read one of the chosen files.")
@@ -135,7 +135,7 @@ class FileTransferManager(private val context: Context) {
         var sent = 0L
 
         try {
-            relay.sendFileOffer(id, name, total)
+            relay.sendFileOffer(id, name, total, to)
 
             val accepted = withTimeoutOrNull(15_000) { pendingAccepts[id]?.await() } ?: false
             if (!accepted) {

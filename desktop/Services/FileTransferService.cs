@@ -116,7 +116,7 @@ namespace Krane.Desktop.Services
             _relay.ConnectionChanged += OnConnectionChanged;
         }
 
-        public async Task SendFilesAsync(IEnumerable<string> paths)
+        public async Task SendFilesAsync(IEnumerable<string> paths, string? to = null)
         {
             if (!_relay.IsConnected)
             {
@@ -125,16 +125,16 @@ namespace Krane.Desktop.Services
                     Id = Guid.NewGuid().ToString("N")[..16],
                     Name = "Files",
                     State = TransferState.Failed,
-                    Error = "Connect your phone first.",
+                    Error = string.IsNullOrEmpty(to) ? "Connect your phone first." : "Connect to Krane first.",
                 });
                 return;
             }
 
             foreach (string path in paths)
-                await SendOneAsync(path);
+                await SendOneAsync(path, to);
         }
 
-        private async Task SendOneAsync(string path)
+        private async Task SendOneAsync(string path, string? to)
         {
             string name = System.IO.Path.GetFileName(path);
             string id = Guid.NewGuid().ToString("N")[..16];
@@ -171,7 +171,7 @@ namespace Krane.Desktop.Services
 
             try
             {
-                await _relay.SendFileOfferAsync(id, name, total);
+                await _relay.SendFileOfferAsync(id, name, total, to);
 
                 var winner = await Task.WhenAny(accept.Task, Task.Delay(AcceptTimeoutMs));
 

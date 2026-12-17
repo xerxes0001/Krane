@@ -14,13 +14,21 @@ import java.net.URLEncoder
 
 /*
  * WebSocket client for the Krane relay.
- * Sends clipboard text and file chunks to the paired room and reports
- * incoming content, presence updates and connection changes.
- * All callbacks are delivered on the main thread.
+ * Sends clipboard text and file chunks to the paired room (or directly to a
+ * linked friend) and reports incoming content, presence updates, friend list
+ * changes and connection changes. All callbacks are delivered on the main thread.
  *
  * File chunks are binary frames whose first 16 bytes are the ASCII
  * transfer id, followed by the payload (see docs/PROTOCOL.md).
  */
+
+data class FriendInfo(val id: String, val name: String, val online: Boolean)
+
+data class FriendsSnapshot(
+    val friends: List<FriendInfo> = emptyList(),
+    val incoming: List<FriendInfo> = emptyList()
+)
+
 class RelayClient {
 
     private val client = OkHttpClient()
@@ -33,7 +41,11 @@ class RelayClient {
 
     var onConnected: ((Boolean) -> Unit)? = null
     var onStatus: ((String) -> Unit)? = null
-    var onClipboard: ((String) -> Unit)? = null
+    var onClipboard: ((String, String, Boolean) -> Unit)? = null
+
+    var onFriends: ((FriendsSnapshot) -> Unit)? = null
+    var onFriendRequest: ((String, String) -> Unit)? = null
+    var onFriendRequested: ((String, String) -> Unit)? = null
 
     var onFileOffered: ((String, String, Long) -> Unit)? = null
     var onFileAccepted: ((String) -> Unit)? = null
@@ -41,11 +53,21 @@ class RelayClient {
     var onFileCanceled: ((String, String) -> Unit)? = null
     var onFileChunk: ((String, ByteArray) -> Unit)? = null
 
-    fun connect(serverUrl: String, room: String, deviceName: String) {
+    fun connect(
+        serverUrl: String,
+        room: String,
+        deviceName: String,
+        userId: String? = null,
+        secret: String? = null,
+        displayName: String? = null
+    ) {
         disconnect()
 
         val base = serverUrl.trim().trimEnd('/')
-        val url = "$base/ws?room=${enc(room)}&device=${enc(deviceName)}&role=android"
+        var url = "$base/ws?room=${enc(room)}&device=${enc(deviceName)}&role=android"
+        if (!userId.isNullOrEmpty()) {
+            url += "&user=${enc(userId)}&secret=${enc(secret ?: "")}&name=${enc(displayName ?: deviceName)}"
+        }
 
         main.post { onStatus?.invoke("Connecting to $base...") }
 
@@ -71,7 +93,32 @@ class RelayClient {
                     "clipboard" -> {
                         val content = json.optString("text")
                         if (content.isNotEmpty()) {
-                            main.post { onClipboard?.invoke(content) }
+                            val from = json.optString("from")
+                            val direct = json.optBoolean("direct", false)
+                            main.post { onClipboard?.invoke(content, from, direct) }
+                        }
+                    }
+
+                    "friends" -> {
+                        val snapshot = parseFriends(json)
+                        main.post { onFriends?.invoke(snapshot) }
+                    }
+
+                    "friend-request" -> {
+                        val from = json.optJSONObject("from")
+                        val id = from?.optString("id").orEmpty()
+                        if (id.isNotEmpty()) {
+                            val name = from?.optString("name").orEmpty().ifEmpty { id }
+                            main.post { onFriendRequest?.invoke(id, name) }
+                        }
+                    }
+
+                    "friend-requested" -> {
+                        val to = json.optJSONObject("to")
+                        val id = to?.optString("id").orEmpty()
+                        if (id.isNotEmpty()) {
+                            val name = to?.optString("name").orEmpty().ifEmpty { id }
+                            main.post { onFriendRequested?.invoke(id, name) }
                         }
                     }
 
@@ -143,12 +190,32 @@ class RelayClient {
         })
     }
 
-    fun sendClipboard(text: String) {
-        sendJson(JSONObject().put("type", "clipboard").put("text", text))
+    fun sendClipboard(text: String, to: String? = null) {
+        val json = JSONObject().put("type", "clipboard").put("text", text)
+        if (!to.isNullOrEmpty()) json.put("to", to)
+        sendJson(json)
     }
 
-    fun sendFileOffer(id: String, name: String, size: Long) {
-        sendJson(JSONObject().put("type", "file-offer").put("id", id).put("name", name).put("size", size))
+    fun sendFileOffer(id: String, name: String, size: Long, to: String? = null) {
+        val json = JSONObject().put("type", "file-offer").put("id", id).put("name", name).put("size", size)
+        if (!to.isNullOrEmpty()) json.put("to", to)
+        sendJson(json)
+    }
+
+    fun sendFriendRequest(code: String) {
+        sendJson(JSONObject().put("type", "friend-request").put("to", code))
+    }
+
+    fun acceptFriend(userId: String) {
+        sendJson(JSONObject().put("type", "friend-accept").put("from", userId))
+    }
+
+    fun declineFriend(userId: String) {
+        sendJson(JSONObject().put("type", "friend-decline").put("from", userId))
+    }
+
+    fun removeFriend(userId: String) {
+        sendJson(JSONObject().put("type", "friend-remove").put("id", userId))
     }
 
     fun acceptFile(id: String) {
@@ -182,6 +249,27 @@ class RelayClient {
 
     private fun sendJson(json: JSONObject) {
         socket?.send(json.toString())
+    }
+
+    private fun parseFriends(json: JSONObject): FriendsSnapshot {
+        fun list(key: String): List<FriendInfo> {
+            val array = json.optJSONArray(key) ?: return emptyList()
+            val result = ArrayList<FriendInfo>(array.length())
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val id = item.optString("id")
+                if (id.isEmpty()) continue
+                result.add(
+                    FriendInfo(
+                        id = id,
+                        name = item.optString("name").ifEmpty { id },
+                        online = item.optBoolean("online", false)
+                    )
+                )
+            }
+            return result
+        }
+        return FriendsSnapshot(list("friends"), list("incoming"))
     }
 
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
@@ -7,9 +8,23 @@ using System.Threading.Tasks;
 
 namespace Krane.Desktop.Services
 {
+    public sealed class FriendInfo
+    {
+        public string Id { get; init; } = string.Empty;
+        public string Name { get; init; } = string.Empty;
+        public bool Online { get; init; }
+    }
+
+    public sealed class FriendSnapshot
+    {
+        public IReadOnlyList<FriendInfo> Friends { get; init; } = Array.Empty<FriendInfo>();
+        public IReadOnlyList<FriendInfo> Incoming { get; init; } = Array.Empty<FriendInfo>();
+    }
+
     // WebSocket client for the Krane relay.
-    // Sends clipboard text and file chunks to the paired room and raises
-    // events for incoming content, presence updates and connection changes.
+    // Sends clipboard text and file chunks to the paired room (or directly to
+    // a linked friend) and raises events for incoming content, presence
+    // updates, friend list changes and connection changes.
     //
     // File chunks are binary frames whose first 16 bytes are the ASCII
     // transfer id, followed by the payload (see docs/PROTOCOL.md).
@@ -24,8 +39,12 @@ namespace Krane.Desktop.Services
         private volatile bool _intentionalClose;
 
         public event Action<bool>? ConnectionChanged;
-        public event Action<string>? ClipboardReceived;
+        public event Action<string, string, bool>? ClipboardReceived;
         public event Action<string>? SystemMessage;
+
+        public event Action<FriendSnapshot>? FriendsUpdated;
+        public event Action<string, string>? FriendRequested;
+        public event Action<string, string>? FriendRequestSent;
 
         public event Action<string, string, long>? FileOffered;
         public event Action<string>? FileAccepted;
@@ -35,7 +54,13 @@ namespace Krane.Desktop.Services
 
         public bool IsConnected => _socket?.State == WebSocketState.Open;
 
-        public async Task ConnectAsync(string serverUrl, string room, string deviceName)
+        public async Task ConnectAsync(
+            string serverUrl,
+            string room,
+            string deviceName,
+            string? userId = null,
+            string? secret = null,
+            string? displayName = null)
         {
             await DisconnectAsync();
 
@@ -43,11 +68,21 @@ namespace Krane.Desktop.Services
 
             var cts = new CancellationTokenSource();
             var socket = new ClientWebSocket();
-            var uri = new Uri(
+            string query =
                 $"{serverUrl.TrimEnd('/')}/ws" +
                 $"?room={Uri.EscapeDataString(room)}" +
                 $"&device={Uri.EscapeDataString(deviceName)}" +
-                "&role=desktop");
+                "&role=desktop";
+
+            if (!string.IsNullOrEmpty(userId))
+            {
+                query +=
+                    $"&user={Uri.EscapeDataString(userId)}" +
+                    $"&secret={Uri.EscapeDataString(secret ?? string.Empty)}" +
+                    $"&name={Uri.EscapeDataString(displayName ?? deviceName)}";
+            }
+
+            var uri = new Uri(query);
 
             await socket.ConnectAsync(uri, cts.Token);
 
@@ -59,14 +94,40 @@ namespace Krane.Desktop.Services
             _ = Task.Run(() => ReceiveLoopAsync(socket, cts.Token));
         }
 
-        public async Task SendClipboardAsync(string text)
+        public async Task SendClipboardAsync(string text, string? to = null)
         {
-            await SendAsync(new { type = "clipboard", text });
+            if (string.IsNullOrEmpty(to))
+                await SendAsync(new { type = "clipboard", text });
+            else
+                await SendAsync(new { type = "clipboard", text, to });
         }
 
-        public async Task SendFileOfferAsync(string id, string name, long size)
+        public async Task SendFileOfferAsync(string id, string name, long size, string? to = null)
         {
-            await SendAsync(new { type = "file-offer", id, name, size });
+            if (string.IsNullOrEmpty(to))
+                await SendAsync(new { type = "file-offer", id, name, size });
+            else
+                await SendAsync(new { type = "file-offer", id, name, size, to });
+        }
+
+        public async Task SendFriendRequestAsync(string code)
+        {
+            await SendAsync(new { type = "friend-request", to = code });
+        }
+
+        public async Task AcceptFriendAsync(string userId)
+        {
+            await SendAsync(new { type = "friend-accept", from = userId });
+        }
+
+        public async Task DeclineFriendAsync(string userId)
+        {
+            await SendAsync(new { type = "friend-decline", from = userId });
+        }
+
+        public async Task RemoveFriendAsync(string userId)
+        {
+            await SendAsync(new { type = "friend-remove", id = userId });
         }
 
         public async Task AcceptFileAsync(string id)
@@ -207,7 +268,35 @@ namespace Krane.Desktop.Services
                         if (root.TryGetProperty("text", out var textElement)
                             && textElement.GetString() is { } content)
                         {
-                            ClipboardReceived?.Invoke(content);
+                            string from = TryGetString(root, "from") ?? string.Empty;
+                            bool direct = root.TryGetProperty("direct", out var directElement)
+                                && directElement.ValueKind == JsonValueKind.True;
+
+                            ClipboardReceived?.Invoke(content, from, direct);
+                        }
+                        break;
+
+                    case "friends":
+                        FriendsUpdated?.Invoke(new FriendSnapshot
+                        {
+                            Friends = ParseFriendList(root, "friends"),
+                            Incoming = ParseFriendList(root, "incoming"),
+                        });
+                        break;
+
+                    case "friend-request":
+                        if (root.TryGetProperty("from", out var requesterElement)
+                            && TryGetString(requesterElement, "id") is { } requesterId)
+                        {
+                            FriendRequested?.Invoke(requesterId, TryGetString(requesterElement, "name") ?? requesterId);
+                        }
+                        break;
+
+                    case "friend-requested":
+                        if (root.TryGetProperty("to", out var targetElement)
+                            && TryGetString(targetElement, "id") is { } targetId)
+                        {
+                            FriendRequestSent?.Invoke(targetId, TryGetString(targetElement, "name") ?? targetId);
                         }
                         break;
 
@@ -260,6 +349,32 @@ namespace Krane.Desktop.Services
             catch (JsonException)
             {
             }
+        }
+
+        private static List<FriendInfo> ParseFriendList(JsonElement root, string property)
+        {
+            var list = new List<FriendInfo>();
+
+            if (!root.TryGetProperty(property, out var array) || array.ValueKind != JsonValueKind.Array)
+                return list;
+
+            foreach (var item in array.EnumerateArray())
+            {
+                string id = TryGetString(item, "id") ?? string.Empty;
+
+                if (id.Length == 0)
+                    continue;
+
+                list.Add(new FriendInfo
+                {
+                    Id = id,
+                    Name = TryGetString(item, "name") ?? id,
+                    Online = item.TryGetProperty("online", out var online)
+                        && online.ValueKind == JsonValueKind.True,
+                });
+            }
+
+            return list;
         }
 
         private static string? TryGetString(JsonElement root, string name)

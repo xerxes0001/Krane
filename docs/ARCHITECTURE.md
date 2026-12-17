@@ -20,9 +20,9 @@ Three independent pieces:
 
 | Piece | Tech | Role |
 | --- | --- | --- |
-| Relay (`server/`) | Node.js + `ws` | Dumb broker: rooms keyed by pair code, forwards JSON control messages and binary file chunks, announces presence |
-| Desktop (`desktop/`) | C# / WPF / `net11.0-windows` | Full UI, local Windows clipboard, relay client, file transfers |
-| Android (`android/`) | Kotlin / Jetpack Compose | Full UI, local Android clipboard, relay client, file transfers |
+| Relay (`server/`) | Node.js + `ws` | Broker: rooms keyed by pair code, account registry with persistent friend links, forwards JSON control messages and binary file chunks, routes direct messages between linked friends, announces presence |
+| Desktop (`desktop/`) | C# / WPF / `net11.0-windows` | Full UI, local Windows clipboard, relay client, file transfers, local account |
+| Android (`android/`) | Kotlin / Jetpack Compose | Full UI, local Android clipboard, relay client, file transfers, local account |
 
 There is no shared code between desktop and Android: only the JSON protocol
 in `docs/PROTOCOL.md` is shared. Both apps intentionally mirror the same
@@ -51,6 +51,48 @@ User clicks "Send to phone"
 ```
 
 The reverse direction is identical (`ClipboardScreen` → "Send to PC").
+
+## Accounts and linked friends (0.2)
+
+Every install owns a **local Krane account** created on first launch:
+
+- **id**: 12 random characters from `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (no
+  0/O/1/I/L), shown to friends as `XXXX-XXXX-XXXX` (the friend code).
+- **secret**: 32 random characters generated on the device and sent with each
+  connection; the relay stores only its SHA-256.
+- **name**: display name (desktop defaults to `Windows PC`, Android to the
+  device model).
+
+Desktop stores it in `%APPDATA%\Krane\account.json`
+(`desktop/Services/AccountStore.cs`); Android in SharedPreferences
+`krane_account` (`android/.../AccountStore.kt`). The account travels as
+`user`, `secret` and `name` query parameters on the normal WebSocket
+connection, so the same socket serves the pair room and the account.
+
+The relay keeps `server/data/accounts.json` (git-ignored, override with
+`KRANE_DATA`): name, secret hash, linked friend ids and pending incoming
+request ids. Links therefore survive relay restarts; online state is derived
+from live sockets (`userSockets`).
+
+```
+Add friend:   A enters B's friend code → friend-request
+              relay stores A in B.requests, pushes friends snapshot + friend-request to B
+Accept:       B → friend-accept(from A) → mutual link, both get a fresh
+              friends snapshot and "You and B are now linked."
+Direct send:  clipboard / file-offer with "to": <friend id>
+              relay verifies the link and delivers to the friend's sockets
+```
+
+- If A requests B while B has already requested A, the relay links them
+  immediately.
+- Friends go online/offline as their sockets connect/disconnect; the relay
+  pushes fresh `friends` snapshots to every linked friend.
+- Direct file transfers: the offer includes `to`, the relay records
+  `directTransfers[id] = { sender, targets }` and routes the binary chunks
+  (which carry only the 16-byte transfer id) plus accept/complete/cancel
+  between sender and the friend's newest socket. Disconnects cancel the
+  transfer and notify the other side.
+- Without a linked friend a connection with a room behaves exactly like 0.1.
 
 ## File transfer flow (0.2)
 
@@ -104,21 +146,30 @@ Sender
   `serverUrl`, `text`, `status`, `transfers`); screens are stateless and
   receive callbacks. `RelayClient` and `FileTransferManager` are remembered
   for the composition lifetime and shut down on dispose.
-- **Desktop:** `MainWindow` owns `_relay`, `_fileTransfers`, `_serverUrl`,
-  `_pairCode`; UI state is the XAML controls themselves. `FileTransferService`
-  owns active transfers and raises `Updated` events with
-  `INotifyPropertyChanged` items bound to the Files page list.
+- **Desktop:** `MainWindow` owns `_relay`, `_fileTransfers`, `_account`
+  (`KraneAccount`), `_serverUrl`, `_pairCode`, the friends/requests
+  collections and UI state. `FileTransferService` owns active transfers and
+  raises `Updated` events with `INotifyPropertyChanged` items bound to the
+  Files page list.
+- **Android:** `KraneApp()` remembers the `AccountStore` and holds
+  `connected`, `room`, `serverUrl`, `text`, `status`, the latest
+  `FriendsSnapshot` (`friends`) and the `transfers` list; screens are
+  stateless and receive callbacks.
 
 ## Design decisions and known limits
 
-- **No accounts yet.** Identity is "whatever device joined the room". Pair
-  codes are the only secret. Do not use over untrusted networks.
+- **No verified identity yet.** Accounts are self-asserted: whoever first
+  connects with an id registers it and picks the secret; there is no Google
+  sign-in or email check. The relay stores names and friend links in plaintext
+  in `server/data/accounts.json`. A friend code is an address, not a secret;
+  linking still requires the other person to accept.
 - **Plaintext relay.** `ws://` in dev; `wss://` + payload encryption planned.
 - **Explicit send.** 0.1 sends on button press; automatic clipboard watching
   (with echo suppression) is Phase 2 in the roadmap.
 - **No queue/persistence.** If the peer is offline when a message is sent the
-  relay drops it; the sender is not told. Files are streamed, not stored, by
-  the relay.
+  relay drops it; the sender is not told. Direct messages to an offline friend
+  are rejected with `error` (`"NAME is offline."`) instead of queued. Files
+  are streamed, not stored, by the relay.
 - **No resume.** An interrupted file transfer must be restarted from the
   beginning; chunk offsets are not negotiated yet.
 - **No reconnect.** A dropped socket shows "Not connected"; the user reconnects
@@ -138,4 +189,7 @@ Sender
 | Android relay client | `android/app/src/main/java/com/krane/app/RelayClient.kt` |
 | Desktop file transfer | `desktop/Services/FileTransferService.cs` |
 | Android file transfer | `android/app/src/main/java/com/krane/app/FileTransferManager.kt` |
+| Desktop account storage | `desktop/Services/AccountStore.cs` |
+| Android account storage | `android/app/src/main/java/com/krane/app/AccountStore.kt` |
+| Accounts / friends on relay | `server/server.js` (`accounts`, `linkFriends`, `resolveFriend`, `directTransfers`) |
 | Dependencies | `android/gradle/libs.versions.toml`, `server/package.json` |

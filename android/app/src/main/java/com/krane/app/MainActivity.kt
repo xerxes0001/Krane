@@ -128,6 +128,19 @@ private val tabs = listOf(
     Tab("Friends", Icons.Filled.Person)
 )
 
+private const val KEY_SERVER = "server"
+private const val KEY_DEVICE = "device"
+
+private fun defaultServerUrl(): String {
+    val fingerprint = Build.FINGERPRINT.orEmpty()
+    val model = Build.MODEL.orEmpty()
+    val emulator = fingerprint.startsWith("generic") ||
+        fingerprint.contains("emulator", ignoreCase = true) ||
+        model.contains("Emulator", ignoreCase = true) ||
+        model.contains("Android SDK built for", ignoreCase = true)
+    return if (emulator) "ws://10.0.2.2:5210" else ""
+}
+
 @Composable
 private fun KraneApp() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -136,6 +149,7 @@ private fun KraneApp() {
     val clipboard = remember {
         context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     }
+    val settings = remember { context.getSharedPreferences("krane_settings", Context.MODE_PRIVATE) }
     val relay = remember { RelayClient() }
     val transferManager = remember { FileTransferManager(context) }
     val account = remember { AccountStore(context) }
@@ -143,10 +157,13 @@ private fun KraneApp() {
 
     var connected by rememberSaveable { mutableStateOf(false) }
     var room by rememberSaveable { mutableStateOf("") }
-    var serverUrl by rememberSaveable { mutableStateOf("ws://10.0.2.2:5210") }
+    var serverUrl by rememberSaveable {
+        mutableStateOf(settings.getString(KEY_SERVER, null) ?: defaultServerUrl())
+    }
     var text by rememberSaveable { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     var friends by remember { mutableStateOf(FriendsSnapshot()) }
+    var showConnect by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         relay.onConnected = {
@@ -190,6 +207,15 @@ private fun KraneApp() {
         }
         transferManager.onStatus = { status = it }
         transferManager.attach(relay)
+
+        // Reconnect to the last relay on launch so the phone is online for
+        // friends right away. The pair code is only needed for a PC room.
+        val savedServer = settings.getString(KEY_SERVER, "").orEmpty()
+        if (savedServer.isNotBlank()) {
+            val device = settings.getString(KEY_DEVICE, "").orEmpty().ifBlank { account.name }
+            serverUrl = savedServer
+            relay.connect(savedServer, "", device, account.id, account.secret, account.name)
+        }
     }
 
     DisposableEffect(Unit) {
@@ -233,17 +259,18 @@ private fun KraneApp() {
                     serverUrl = serverUrl,
                     account = account,
                     friends = friends,
-                    onConnect = { server, code, device ->
-                        serverUrl = server
-                        room = code
-                        relay.connect(server, code, device, account.id, account.secret, account.name)
-                    },
-                    onDisconnect = { relay.disconnect() }
+                    status = status,
+                    onConnectClick = { showConnect = true },
+                    onDisconnect = {
+                        relay.disconnect()
+                        status = "Disconnected."
+                    }
                 )
 
                 1 -> ClipboardScreen(
                     relay = relay,
                     connected = connected,
+                    room = room,
                     text = text,
                     onTextChange = { text = it },
                     status = status,
@@ -253,15 +280,26 @@ private fun KraneApp() {
 
                 2 -> FilesScreen(
                     connected = connected,
+                    status = status,
                     friends = friends.friends,
                     transfers = transfers,
-                    onSend = { uris, to, platform -> transferManager.sendFiles(relay, uris, to, platform) }
+                    onConnectClick = { showConnect = true },
+                    onSend = { uris, to, platform ->
+                        if (to == null && room.isEmpty()) {
+                            status = "No PC room joined. Connect with the pair code from the desktop app, or pick a friend."
+                        } else {
+                            transferManager.sendFiles(relay, uris, to, platform)
+                        }
+                    }
                 )
                 else -> FriendsScreen(
                     relay = relay,
                     connected = connected,
+                    serverUrl = serverUrl,
+                    status = status,
                     account = account,
                     friends = friends,
+                    onConnectClick = { showConnect = true },
                     onSendFiles = { uris, friend ->
                         transferManager.sendFiles(relay, uris, friend.id, friend.platform)
                     },
@@ -278,6 +316,25 @@ private fun KraneApp() {
             }
         }
     }
+
+    if (showConnect) {
+        ConnectDialog(
+            initialServer = serverUrl,
+            initialDevice = settings.getString(KEY_DEVICE, null)?.takeIf { it.isNotBlank() } ?: account.name,
+            onDismiss = { showConnect = false },
+            onConnect = { server, code, device ->
+                showConnect = false
+                val cleanServer = RelayClient.normalizeServerUrl(server)
+                serverUrl = cleanServer
+                room = code
+                settings.edit()
+                    .putString(KEY_SERVER, cleanServer)
+                    .putString(KEY_DEVICE, device)
+                    .apply()
+                relay.connect(cleanServer, code, device, account.id, account.secret, account.name)
+            }
+        )
+    }
 }
 
 // ───────────── Screens ─────────────
@@ -290,17 +347,15 @@ private fun HomeScreen(
     serverUrl: String,
     account: AccountStore,
     friends: FriendsSnapshot,
-    onConnect: (server: String, code: String, device: String) -> Unit,
+    status: String,
+    onConnectClick: () -> Unit,
     onDisconnect: () -> Unit
 ) {
     val context = LocalContext.current
     fun soon(what: String) =
         Toast.makeText(context, "$what is coming next.", Toast.LENGTH_SHORT).show()
 
-    var showConnect by remember { mutableStateOf(false) }
-    var serverField by remember { mutableStateOf(serverUrl) }
-    var codeField by remember { mutableStateOf("") }
-    var deviceField by remember { mutableStateOf(Build.MODEL) }
+    val pairedWithPc = connected && room.isNotEmpty()
 
     Page {
         Row(
@@ -324,21 +379,29 @@ private fun HomeScreen(
 
         Spacer(Modifier.height(28.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            PrimaryButton(if (connected) "Connected" else "Connect your PC") { showConnect = true }
+            PrimaryButton(if (connected) "Connected" else "Connect") { onConnectClick() }
             GhostButton("Add a friend") { openTab(3) }
         }
 
         Spacer(Modifier.height(44.dp))
         SectionTitle("Devices")
         Hairline()
-        ListRow("This phone", "${account.name} · ${account.code}", action = "Friends") { openTab(3) }
+        ListRow(
+            "This phone",
+            "${account.name} · ${account.code}" + if (connected) " · online" else " · offline",
+            action = "Friends"
+        ) { openTab(3) }
         Hairline()
         ListRow(
             "Windows PC",
-            if (connected) "Connected — pair code $room" else "Not connected",
-            action = if (connected) "Disconnect" else "Connect"
+            when {
+                pairedWithPc -> "Connected — pair code $room"
+                connected -> "Online for friends — not paired with a PC"
+                else -> "Not connected"
+            },
+            action = if (pairedWithPc) "Disconnect" else "Connect"
         ) {
-            if (connected) onDisconnect() else showConnect = true
+            if (pairedWithPc) onDisconnect() else onConnectClick()
         }
         Hairline()
 
@@ -356,50 +419,74 @@ private fun HomeScreen(
         }
         Hairline()
 
-        Spacer(Modifier.height(40.dp))
-        Text("Krane 0.3, early build", fontSize = 12.sp, color = K.Muted)
+        Spacer(Modifier.height(24.dp))
+        Text(
+            when {
+                status.isNotEmpty() -> status
+                connected -> "Online via $serverUrl."
+                else -> "You're offline. Connect to the Krane relay to share."
+            },
+            fontSize = 13.sp, color = K.Grey
+        )
+
+        Spacer(Modifier.height(32.dp))
+        Text("Krane 0.3.1, early build", fontSize = 12.sp, color = K.Muted)
         Spacer(Modifier.height(24.dp))
     }
+}
 
-    if (showConnect) {
-        AlertDialog(
-            onDismissRequest = { showConnect = false },
-            containerColor = K.Card,
-            title = { Text("Connect your PC", color = K.White) },
-            text = {
-                Column {
-                    Text(
-                        "Start the Krane relay on your PC, then enter the same server address and pair code shown in the desktop app.",
-                        fontSize = 14.sp, color = K.Grey
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    KraneField(serverField, { serverField = it }, "Server", "ws://192.168.1.10:5210")
-                    Spacer(Modifier.height(10.dp))
-                    KraneField(codeField, { codeField = it.uppercase() }, "Pair code", "ABC123")
-                    Spacer(Modifier.height(10.dp))
-                    KraneField(deviceField, { deviceField = it }, "This device", Build.MODEL)
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = serverField.isNotBlank() && codeField.length >= 4,
-                    onClick = {
-                        showConnect = false
-                        onConnect(serverField.trim(), codeField.trim().uppercase(), deviceField.trim())
-                    }
-                ) { Text("Connect", color = K.White) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showConnect = false }) { Text("Cancel", color = K.Grey) }
+@Composable
+private fun ConnectDialog(
+    initialServer: String,
+    initialDevice: String,
+    onDismiss: () -> Unit,
+    onConnect: (server: String, code: String, device: String) -> Unit
+) {
+    var serverField by remember { mutableStateOf(initialServer) }
+    var codeField by remember { mutableStateOf("") }
+    var deviceField by remember { mutableStateOf(initialDevice) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = K.Card,
+        title = { Text("Go online", color = K.White) },
+        text = {
+            Column {
+                Text(
+                    "Krane shares through a relay. Start the Krane relay on a PC (or server) that both phones can reach, then enter its address — both phones must enter the same address.\n\nFriends only: leave the pair code empty. To pair with your PC: also enter the pair code shown in the desktop app.",
+                    fontSize = 14.sp, color = K.Grey
+                )
+                Spacer(Modifier.height(14.dp))
+                KraneField(serverField, { serverField = it }, "Server", "ws://192.168.1.10:5210")
+                Spacer(Modifier.height(10.dp))
+                KraneField(codeField, { codeField = it.uppercase() }, "Pair code (optional)", "ABC123")
+                Spacer(Modifier.height(10.dp))
+                KraneField(deviceField, { deviceField = it }, "This device", Build.MODEL)
             }
-        )
-    }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = serverField.isNotBlank(),
+                onClick = {
+                    onConnect(
+                        serverField.trim(),
+                        codeField.trim().uppercase(),
+                        deviceField.trim().ifEmpty { Build.MODEL }
+                    )
+                }
+            ) { Text("Connect", color = K.White) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = K.Grey) }
+        }
+    )
 }
 
 @Composable
 private fun ClipboardScreen(
     relay: RelayClient,
     connected: Boolean,
+    room: String,
     text: String,
     onTextChange: (String) -> Unit,
     status: String,
@@ -410,6 +497,7 @@ private fun ClipboardScreen(
     val manager = remember {
         context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     }
+    val canSendToPc = connected && room.isNotEmpty()
 
     Page {
         ScreenHeader("Clipboard", "Write or paste text, then copy it across.")
@@ -469,10 +557,10 @@ private fun ClipboardScreen(
                     onStatusChange("Sent to PC.")
                 }
             },
-            enabled = connected,
+            enabled = canSendToPc,
             shape = RoundedCornerShape(10.dp),
             modifier = Modifier.fillMaxWidth()
-        ) { Text("Send to PC", color = if (connected) K.White else K.Muted) }
+        ) { Text("Send to PC", color = if (canSendToPc) K.White else K.Muted) }
 
         if (friends.friends.isNotEmpty()) {
             Spacer(Modifier.height(16.dp))
@@ -499,8 +587,9 @@ private fun ClipboardScreen(
         Text(
             when {
                 status.isNotEmpty() -> status
-                connected -> "Connected. Anything you send arrives on your PC."
-                else -> "Connect your PC to send this across."
+                canSendToPc -> "Connected. Anything you send arrives on your PC."
+                connected -> "Online. Send to a friend below, or pair with your PC in Go online."
+                else -> "Go online to send this across."
             },
             fontSize = 13.sp, color = K.Grey
         )
@@ -522,8 +611,10 @@ private data class TransferRow(
 @Composable
 private fun FilesScreen(
     connected: Boolean,
+    status: String,
     friends: List<FriendInfo>,
     transfers: List<TransferRow>,
+    onConnectClick: () -> Unit,
     onSend: (List<Uri>, String?, String?) -> Unit
 ) {
     val context = LocalContext.current
@@ -535,6 +626,25 @@ private fun FilesScreen(
 
     Page {
         ScreenHeader("Files", "Send photos, videos and big folders to your PC or a friend.")
+
+        if (!connected) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .background(K.Card, RoundedCornerShape(12.dp))
+                    .border(1.dp, K.Line, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 18.dp, vertical = 16.dp)
+            ) {
+                Body("You're offline. Go online to the Krane relay to send and receive files.")
+                Spacer(Modifier.height(10.dp))
+                GhostButton("Go online") { onConnectClick() }
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+
+        if (status.isNotEmpty()) {
+            Text(status, fontSize = 13.sp, color = K.Grey)
+            Spacer(Modifier.height(16.dp))
+        }
 
         Text("Send to", fontSize = 12.sp, color = K.Muted)
         Spacer(Modifier.height(8.dp))
@@ -552,11 +662,13 @@ private fun FilesScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             PrimaryButton("Choose files") { picker.launch("*/*") }
             if (picked.isNotEmpty()) {
-                PrimaryButton(if (connected) "Send ${picked.size}" else "Not connected") {
+                PrimaryButton(if (connected) "Send ${picked.size}" else "Go online") {
                     if (connected) {
                         val platform = friends.firstOrNull { it.id == targetId }?.platform
                         onSend(picked.map { it.first }, targetId, platform)
                         picked = emptyList()
+                    } else {
+                        onConnectClick()
                     }
                 }
             }
@@ -582,8 +694,8 @@ private fun FilesScreen(
             val targetName = target?.name ?: "your PC"
             Body(
                 when {
-                    !connected -> "Connect your PC to send these files."
-                    target == null -> "Files stream to $targetName through the relay."
+                    !connected -> "Go online first to send these files."
+                    target == null -> "Files stream to $targetName through the relay. Pair with your PC in Go online first."
                     target.platform == "android" ->
                         "Krane tries a direct phone-to-phone link to $targetName first. " +
                             "If that fails, files up to 2 GB go through the relay encrypted."
@@ -673,8 +785,11 @@ private fun formatBytes(bytes: Long): String {
 private fun FriendsScreen(
     relay: RelayClient,
     connected: Boolean,
+    serverUrl: String,
+    status: String,
     account: AccountStore,
     friends: FriendsSnapshot,
+    onConnectClick: () -> Unit,
     onSendFiles: (List<Uri>, FriendInfo) -> Unit,
     onSendText: (FriendInfo) -> Unit,
     onStatusChange: (String) -> Unit
@@ -719,7 +834,19 @@ private fun FriendsScreen(
 
         if (!connected) {
             Spacer(Modifier.height(14.dp))
-            Body("You're offline. Connect your PC first to link friends and send to them.")
+            Column(
+                Modifier.fillMaxWidth()
+                    .background(K.Card, RoundedCornerShape(12.dp))
+                    .border(1.dp, K.Line, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 18.dp, vertical = 16.dp)
+            ) {
+                Body("You're offline. Go online to the Krane relay to add friends and share. Both phones must enter the same relay address.")
+                Spacer(Modifier.height(10.dp))
+                GhostButton("Go online") { onConnectClick() }
+            }
+        } else {
+            Spacer(Modifier.height(10.dp))
+            Text("Online via $serverUrl", fontSize = 13.sp, color = K.Grey)
         }
 
         Spacer(Modifier.height(22.dp))
@@ -737,14 +864,24 @@ private fun FriendsScreen(
                 val code = AccountStore.normalizeCode(codeInput)
                 when {
                     code.length != 12 -> onStatusChange("Enter a friend code like ABCD-EFGH-JKLM.")
-                    !connected -> onStatusChange("Connect your PC first to get online for friends.")
+                    !connected -> onStatusChange("Go online first to send friend requests.")
                     else -> {
                         relay.sendFriendRequest(code)
                         codeInput = ""
+                        onStatusChange("Sending request...")
                     }
                 }
             }
         }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            when {
+                status.isNotEmpty() -> status
+                connected -> "Online — enter a friend code to send a request."
+                else -> "Offline — go online to send friend requests."
+            },
+            fontSize = 13.sp, color = K.Grey
+        )
 
         if (friends.incoming.isNotEmpty()) {
             Spacer(Modifier.height(28.dp))
@@ -799,11 +936,13 @@ private fun FriendsScreen(
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         GhostButton("Send files") {
-                            if (!connected) {
-                                onStatusChange("Connect your PC first to send files.")
-                            } else {
-                                sendTarget = friend
-                                picker.launch("*/*")
+                            when {
+                                !connected -> onStatusChange("Go online first to send files.")
+                                !friend.online -> onStatusChange("${friend.name} is offline. Ask them to open Krane and go online.")
+                                else -> {
+                                    sendTarget = friend
+                                    picker.launch("*/*")
+                                }
                             }
                         }
                         GhostButton("Send text") { onSendText(friend) }

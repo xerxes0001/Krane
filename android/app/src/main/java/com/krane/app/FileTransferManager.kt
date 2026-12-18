@@ -106,7 +106,7 @@ class FileTransferManager(private val context: Context) {
 
     fun sendFiles(relay: RelayClient, uris: List<Uri>, to: String? = null, peerPlatform: String? = null) {
         if (!relay.isConnected) {
-            postStatus(if (to.isNullOrEmpty()) "Connect your PC first." else "Connect first to send files.")
+            postStatus(if (to.isNullOrEmpty()) "Go online and pair with your PC first." else "Go online first to send files.")
             return
         }
 

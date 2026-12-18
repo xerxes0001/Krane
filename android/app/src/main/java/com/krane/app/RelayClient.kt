@@ -72,7 +72,7 @@ class RelayClient {
     ) {
         disconnect()
 
-        val base = serverUrl.trim().trimEnd('/')
+        val base = normalizeServerUrl(serverUrl)
         var url = "$base/ws?room=${enc(room)}&device=${enc(deviceName)}&role=android"
         if (!userId.isNullOrEmpty()) {
             url += "&user=${enc(userId)}&secret=${enc(secret ?: "")}&name=${enc(displayName ?: deviceName)}"
@@ -84,14 +84,18 @@ class RelayClient {
 
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (webSocket !== socket) return
                 isConnected = true
                 main.post {
-                    onConnected?.invoke(true)
-                    onStatus?.invoke("Connected. Copy or send files to share.")
+                    if (socket === webSocket) {
+                        onConnected?.invoke(true)
+                        onStatus?.invoke("Connected. Copy or send files to share.")
+                    }
                 }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (webSocket !== socket) return
                 val json = try {
                     JSONObject(text)
                 } catch (e: Exception) {
@@ -204,6 +208,7 @@ class RelayClient {
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                if (webSocket !== socket) return
                 if (bytes.size <= 16) return
 
                 val id = bytes.substring(0, 16).utf8()
@@ -213,18 +218,29 @@ class RelayClient {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (webSocket !== socket) return
                 isConnected = false
                 main.post {
-                    onConnected?.invoke(false)
-                    onStatus?.invoke("Connection failed: ${t.message ?: "unknown error"}")
+                    if (socket === webSocket) {
+                        onConnected?.invoke(false)
+                        onStatus?.invoke(
+                            "Connection failed: ${t.message ?: "unknown error"}. " +
+                                "Is the relay running and reachable from this phone?"
+                        )
+                    }
                 }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (webSocket !== socket) return
                 isConnected = false
                 main.post {
-                    onConnected?.invoke(false)
-                    onStatus?.invoke("Disconnected.")
+                    if (socket === webSocket) {
+                        onConnected?.invoke(false)
+                        onStatus?.invoke(
+                            if (reason.isNotBlank()) "Disconnected: $reason" else "Disconnected."
+                        )
+                    }
                 }
             }
         })
@@ -313,9 +329,11 @@ class RelayClient {
     fun queuedBytes(): Long = socket?.queueSize() ?: 0L
 
     fun disconnect() {
-        isConnected = false
-        socket?.close(1000, "bye")
+        val old = socket
         socket = null
+        isConnected = false
+        old?.close(1000, "bye")
+        if (old != null) main.post { onConnected?.invoke(false) }
     }
 
     private fun sendJson(json: JSONObject) {
@@ -345,4 +363,18 @@ class RelayClient {
     }
 
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+    companion object {
+        /** Accepts "192.168.1.5:5210", "ws://host:5210/" or "wss://..." and returns a clean ws(s) URL. */
+        fun normalizeServerUrl(raw: String): String {
+            var base = raw.trim().trimEnd('/')
+            if (base.isNotEmpty() &&
+                !base.startsWith("ws://", ignoreCase = true) &&
+                !base.startsWith("wss://", ignoreCase = true)
+            ) {
+                base = "ws://$base"
+            }
+            return base
+        }
+    }
 }

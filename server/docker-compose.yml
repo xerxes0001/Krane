@@ -1,0 +1,39 @@
+# Relay + Caddy (automatic HTTPS / wss://) for a public server.
+# 1. Point a domain's A/AAAA record at the server.
+# 2. Copy this folder to the server and create a .env file:
+#      KRANE_DOMAIN=relay.yourdomain.com
+# 3. docker compose up -d --build
+# 4. Enter wss://relay.yourdomain.com on every phone and PC.
+services:
+  relay:
+    build: .
+    restart: unless-stopped
+    environment:
+      HOST: 0.0.0.0
+      PORT: "5210"
+      KRANE_DATA: /data/accounts.json
+    volumes:
+      - krane-data:/data
+    expose:
+      - "5210"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - relay
+    environment:
+      KRANE_DOMAIN: ${KRANE_DOMAIN:-relay.example.com}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  krane-data:
+  caddy-data:
+  caddy-config:

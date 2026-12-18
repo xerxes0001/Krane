@@ -10,8 +10,9 @@ won't allow a direct connection, files up to **2 GB** fall back to the
 self-hosted relay with **end-to-end encryption**. No cloud drive, no
 third-party upload in between.
 
-Early build (0.3): text sync, chunked file transfer, linked friends, direct
-phone-to-phone WebRTC transfers and encrypted relay fallback.
+Early build (0.3.1): text sync, chunked file transfer, linked friends, direct
+phone-to-phone WebRTC transfers, encrypted relay fallback and a Docker/Caddy
+recipe for hosting the relay over the internet (`wss://`).
 
 ---
 
@@ -31,6 +32,9 @@ krane/
 ├── server/                    # Node.js relay (rooms, accounts, friends, file chunks)
 │   ├── package.json
 │   ├── server.js
+│   ├── Dockerfile             # container image for a public relay
+│   ├── docker-compose.yml     # relay + Caddy (automatic TLS / wss://)
+│   ├── Caddyfile
 │   └── data/                  # accounts.json (created at runtime, git-ignored)
 ├── desktop/                   # Krane for Windows (WPF, .NET 11)
 │   ├── Krane.Desktop.csproj
@@ -79,6 +83,10 @@ npm start          # listens on 0.0.0.0:5210
 
 Check it: open `http://localhost:5210/` in a browser.
 
+> This local relay is only reachable from your own network. To use Krane with
+> someone far away, host the relay on a public server — see
+> [Hosting the relay](#hosting-the-relay-use-krane-from-anywhere).
+
 ### 2. Run the Windows app
 
 ```powershell
@@ -104,9 +112,13 @@ the APK can be installed without a local toolchain.
 ### 4. Pair a phone with your PC
 
 1. Windows app → **Connect your phone** → a 6-character pair code is shown.
-2. Android app → **Home** → **Connect your PC** → enter:
-   - **Server:** `ws://<PC-LAN-IP>:5210` (emulator: `ws://10.0.2.2:5210`)
-   - **Pair code:** the code shown on the PC
+2. Android app → **Home** → **Connect** (or **Go online** from Friends/Files) → enter:
+   - **Server:** `ws://<PC-LAN-IP>:5210` (emulator: `ws://10.0.2.2:5210`;
+     typing `192.168.1.5:5210` also works — `ws://` is added automatically)
+   - **Pair code:** the code shown on the PC (leave empty to go online for
+     friends only)
+   - The server address and device name are remembered and the app reconnects
+     on launch.
 3. **Text:** type on either device and press **Send to phone** / **Send to PC**.
    The text arrives in the other device's editor **and** its system clipboard.
 4. **Files:**
@@ -125,8 +137,13 @@ needed. Every install generates its own 12-character **friend code**
 (`XXXX-XXXX-XXXX`) on first launch; the relay stores the account and the link
 in `server/data/accounts.json`.
 
-1. Both people connect their app to a relay (pairing with a device or entering
-   any pair code gets you online) and open **Friends**.
+1. Both people connect to the **same relay**: start the Krane relay once
+   (`cd server; npm start`) on a PC both phones can reach, then on both phones
+   open **Friends** → **Go online** and enter the **same server address**.
+   Leave the pair code empty — it is only needed to pair with a PC. Android
+   remembers the address and reconnects on launch (Windows: **Connect your
+   phone** or any pair code gets you online). Every result and error is shown
+   in the status line under **Link a friend**.
 2. One person shares their friend code (Windows: **Copy code**; Android:
    **Copy**). The other enters it and presses **Send request**.
 3. The receiver sees the request under **Requests** → **Accept** (or
@@ -141,6 +158,50 @@ in `server/data/accounts.json`.
 
 You only ever receive text and files from devices in your pair room or from
 friends you've linked.
+
+## Hosting the relay (use Krane from anywhere)
+
+Every phone and PC must reach the **same relay**. A relay started on your PC is
+only reachable from your own network. When you are far apart, run the relay
+somewhere both sides can reach over the internet and enter the same address on
+every device:
+
+- **VPS / home server with a domain (recommended):** point a DNS name at the
+  server, copy `server/` there and run:
+
+  ```bash
+  cd server
+  echo "KRANE_DOMAIN=relay.example.com" > .env
+  docker compose up -d --build
+  ```
+
+  Caddy in the compose file obtains a TLS certificate and proxies HTTPS +
+  WebSocket traffic to the relay. Open TCP/UDP 80 and 443 in the firewall, then
+  enter `wss://relay.example.com` on every phone and PC. Friend links are kept
+  in the `krane-data` Docker volume, so they survive restarts and updates.
+
+- **Managed platform (Render, Railway, Fly.io, …):** deploy `server/` as a
+  Docker service. The image listens on `$PORT`, stores accounts at
+  `/data/accounts.json` (override with `KRANE_DATA`) and answers health checks
+  at `/health`. Attach a persistent disk mounted at `/data` so friendships
+  survive redeploys, then enter `wss://<your-service-host>` on every device.
+
+- **Home PC + port forwarding:** run `npm start` on the PC, allow inbound TCP
+  5210 in Windows Firewall and forward TCP 5210 on the router. Devices enter
+  `ws://<public-ip-or-ddns-name>:5210`. The PC must stay on, and the address
+  changes if your ISP hands out a new IP (use a DDNS name). Traffic is not
+  encrypted at the transport layer — prefer the `wss://` option.
+
+Notes:
+
+- Both phones, the desktop app and the relay must use the same address; a
+  friend code only exists on the relay where it was registered.
+- Clipboard text and room/PC file transfers travel over the WebSocket as-is,
+  so use `wss://` whenever the relay is on the public internet.
+- Across the internet, phone-to-phone files still try a direct WebRTC link
+  first (file bytes never touch the relay). If that fails, the encrypted relay
+  fallback covers files up to 2 GB; larger files need the direct link to
+  succeed (no TURN relay is bundled).
 
 ## How files move
 
@@ -210,8 +271,10 @@ ciphertext and transfer metadata (name, size). Clipboard text, room/PC file
 transfers and the `ws://` transport itself are still plaintext — use a trusted
 network. Accounts are self-asserted: whoever first connects with an id
 registers it with their device-generated secret; there is no Google sign-in or
-email verification. TLS (`wss://`), real account authentication and clipboard
-encryption are scheduled in [docs/ROADMAP.md](docs/ROADMAP.md).
+email verification. TLS is available by putting the bundled Caddy reverse proxy
+in front of the relay (`wss://`); a directly exposed `ws://` relay is plaintext.
+Real account authentication and clipboard encryption are scheduled in
+[docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Toolchain verified with
 

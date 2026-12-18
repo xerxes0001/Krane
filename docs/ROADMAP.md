@@ -22,14 +22,15 @@
       default input method or focused — document the limitation clearly)
 - [ ] Auto-reconnect with backoff in both `RelayClient`s
 - [ ] Delivery feedback: `ack` message type + pending indicator
-- [ ] Persist last server URL and pair code on both platforms
+- [ ] Persist last server URL and pair code on both platforms (Android now keeps the server URL + device name and auto-reconnects; pair code is still per session)
 - [ ] Unpair / forget device action
 
 ## Phase 3 — Identity and privacy
 
 - [ ] Google sign-in on both platforms (as promised in the UI)
 - [ ] Device tokens; relay authenticates sockets instead of trusting room codes
-- [ ] TLS (`wss://`) with a hosted relay option + self-host docs
+- [x] Public-relay self-host docs + Docker image with TLS (`wss://` via Caddy)
+- [ ] Public hosted relay option
 - [x] End-to-end encryption of relay-fallback file chunks (ECDH P-256 +
       AES-256-GCM, Android → Android)
 - [ ] End-to-end encryption of clipboard payloads (device key exchange)
@@ -80,4 +81,4 @@
 - [ ] macOS / Linux desktop client (reuse protocol + RelayClient logic)
 - [ ] Web client
 - [ ] Clipboard history (opt-in, encrypted at rest)
-- [ ] Self-host packaging (Docker image for the relay)
+- [x] Self-host packaging (Docker image + compose/Caddy recipe for the relay)

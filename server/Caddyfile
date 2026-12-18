@@ -1,0 +1,6 @@
+# Set KRANE_DOMAIN to a DNS name that points at this server (or replace
+# relay.example.com). Caddy obtains a Let's Encrypt certificate automatically
+# and proxies HTTPS + WebSocket (wss://) to the relay container.
+{$KRANE_DOMAIN:relay.example.com} {
+	reverse_proxy relay:5210
+}

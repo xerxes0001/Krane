@@ -220,9 +220,11 @@ integer 0–64. Invalid ICE messages are silently dropped.
 - Relay fallback adds `"e2e": "p256"` and `"pub": "<base64 X.509 SPKI>"`
   (ephemeral P-256 public key) to `file-offer`; the receiver answers
   `file-accept` with its own `e2e`/`pub`. Chunks become
-  `IV (12 bytes) || AES-256-GCM ciphertext+tag`, key = HKDF-SHA256(ECDH
-  secret, transfer id), AAD = transfer id. `file-complete.size` remains the
-  plaintext size.
+  `IV (12 bytes) || AES-256-GCM ciphertext+tag`, with a fresh random IV per
+  chunk and a 128-bit tag. The key is HKDF-SHA256 over the ECDH shared
+  secret, salted with the ASCII string `krane-e2e-v1` and expanded with the
+  transfer id as `info`; the transfer id is also the AAD.
+  `file-complete.size` remains the plaintext size.
 - There is **no TURN server**: symmetric NAT / restrictive carrier networks
   will fail the direct link and use the fallback.
 

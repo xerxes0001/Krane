@@ -66,9 +66,11 @@
 ## Phase 6 — Ship it
 
 - [ ] Tests: server unit tests (node:test), RelayClient round-trip tests,
-      Compose UI tests
-- [ ] CI (GitHub Actions): `dotnet build`, `gradlew assembleDebug`,
-      `npm test`
+      Compose UI tests (no `node:test` suite is in the repo yet)
+- [x] CI (GitHub Actions): `gradlew assembleDebug` on every push to `main`,
+      with the debug APK attached to the `v0.3` release
+      (`.github/workflows/build-apk.yml`)
+- [ ] CI for the rest: `dotnet build` and `npm test`
 - [ ] Desktop installer (MSIX) + code signing
 - [ ] Play Store internal track release
 - [ ] Settings page fully wired (account, devices, about)

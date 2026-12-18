@@ -254,4 +254,3 @@ Sender
 | Accounts / friends on relay | `server/server.js` (`accounts`, `linkFriends`, `resolveFriend`, `directTransfers`) |
 | WebRTC signaling on relay | `server/server.js` (`rtc-offer`, `rtc-answer`, `rtc-ice`) |
 | Dependencies | `android/gradle/libs.versions.toml`, `server/package.json` |
-

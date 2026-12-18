@@ -129,7 +129,7 @@ Sender                                   Relay                          Receiver
   Incoming transfers check free space first.
 - Relay fallback encryption: each side generates an ephemeral P-256 key pair,
   swaps public keys in `file-offer`/`file-accept`, derives an AES-256-GCM key
-  with ECDH + HKDF-SHA256 (info `krane-e2e-v1`, salt = transfer id), and
+  with ECDH + HKDF-SHA256 (salt = the ASCII string `krane-e2e-v1`, info = transfer id), and
   sends `IV (12 B) || ciphertext+tag` chunks with the transfer id as AAD. The
   relay forwards ciphertext only. Desktop clients do not implement the
   fallback encryption yet, so Android → desktop friend transfers stay
@@ -254,3 +254,4 @@ Sender
 | Accounts / friends on relay | `server/server.js` (`accounts`, `linkFriends`, `resolveFriend`, `directTransfers`) |
 | WebRTC signaling on relay | `server/server.js` (`rtc-offer`, `rtc-answer`, `rtc-ice`) |
 | Dependencies | `android/gradle/libs.versions.toml`, `server/package.json` |
+

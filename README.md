@@ -323,7 +323,7 @@ caf8386  Add linked friends: accounts, friend codes, direct text and file sharin
 
 ## Licence
 
-No licence file yet. Until one is added, the default applies and nobody may reuse this. If it should be MIT or Apache-2.0, add a `LICENSE` file and say so here.
+Licensed under the MIT License. Copyright (c) 2026 Indraneel Rananaware. See [LICENSE](LICENSE).
 
 ## Toolchain it was built against
 

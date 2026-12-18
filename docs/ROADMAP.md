@@ -60,6 +60,8 @@
 - [x] Send text/files to linked friends (direct clipboard + chunked file routing)
 - [x] Presence (online/offline) and platform in the friends list
 - [x] Direct WebRTC file transfers + encrypted relay fallback (≤ 2 GB)
+- [x] One-time public relay helper (`start-relay-tunnel.bat` + Quick Tunnel)
+- [ ] Default relay baked into the app so friend sharing needs no server setup
 - [ ] Notification badges / sound for incoming friend messages and requests
 - [ ] Block/report and rate limiting
 - [ ] Real account auth (Phase 3 Google sign-in) instead of self-asserted ids

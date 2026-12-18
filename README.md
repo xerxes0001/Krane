@@ -221,6 +221,7 @@ CI builds it for you. `.github/workflows/build-apk.yml` runs `:app:assembleDebug
 
 Every device must reach the same relay, and a friend code only exists on the relay where it was registered.
 
+- **One-time relay for a quick session (no account).** On a Windows PC run `start-relay-tunnel.bat` in the repo root (or `powershell -File scripts\start-relay-tunnel.ps1`). It starts the relay and a free Cloudflare Quick Tunnel, prints a temporary `wss://….trycloudflare.com` address, and stops both when you press Ctrl+C. Enter that address on both phones with the pair code empty. The address changes every run and the PC must stay awake for the whole session.
 - **VPS with a domain (the intended setup).** Point DNS at the box, copy `server/` over, then:
 
   ```bash
@@ -244,6 +245,9 @@ Krane/
 │   └── ROADMAP.md          # phases 0 to 7, ticked against reality
 ├── .github/workflows/
 │   └── build-apk.yml       # debug APK on push to main, attached to the v0.3 release
+├── scripts/
+│   └── start-relay-tunnel.ps1  # one-time relay + Cloudflare Quick Tunnel
+├── start-relay-tunnel.bat      # double-click wrapper for Windows
 ├── server/                 # Node relay, ~680 lines in one file
 │   ├── server.js           # rooms, accounts, friends, chunk routing, WebRTC signaling
 │   ├── Dockerfile          # node:lts-alpine, /data volume, /health check

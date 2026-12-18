@@ -22,10 +22,11 @@ Three pieces, no shared code between the two clients. They agree only on the Web
 
 ```
 Android (Kotlin, Compose) ──┐
-                            ├── WebSocket /ws ── relay (Node + ws)
-Windows (C#, WPF) ──────────┘                        │
-                                                     │ signaling only
-Android phone ────── WebRTC data channel (DTLS) ─────┘ (no file bytes)
+                            ├── WebSocket /ws ──→ relay (Node + ws)
+Windows (C#, WPF) ──────────┘
+
+Android phone ───── WebRTC data channel (DTLS) ─────→ other Android phone
+                     (the relay carries the signaling, not the file bytes)
 ```
 
 ### Pairing a phone with a PC

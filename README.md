@@ -21,6 +21,9 @@ phone-to-phone WebRTC transfers and encrypted relay fallback.
 krane/
 ├── README.md
 ├── .gitignore
+├── .github/
+│   └── workflows/
+│       └── build-apk.yml      # CI: builds the debug APK, attaches it to the v0.3 release
 ├── docs/
 │   ├── ARCHITECTURE.md        # components, data flow, design decisions
 │   ├── PROTOCOL.md            # WebSocket message + binary frame spec
@@ -93,6 +96,10 @@ cd android
 .\gradlew.bat :app:assembleDebug
 # APK: app/build/outputs/apk/debug/app-debug.apk
 ```
+
+CI builds the same debug APK on every push to `main`
+(`.github/workflows/build-apk.yml`) and attaches it to the `v0.3` release, so
+the APK can be installed without a local toolchain.
 
 ### 4. Pair a phone with your PC
 
